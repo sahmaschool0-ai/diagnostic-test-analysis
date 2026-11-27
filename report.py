@@ -1,16 +1,23 @@
 """إصدار تقرير تحليل الاختبار بنموذج مدارس سهما المعتمد (صفحتان: PDF وWord وصورة)."""
 import html
 import io
-import os
 
-from weasyprint import HTML
+from common import num_str as num
+from common import pct1, pct_round, score_question  # noqa: F401  (score_question لإعادة الاستخدام)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+try:  # WeasyPrint يحتاج مكتبات النظام (pango)؛ نؤجل الخطأ إلى لحظة بناء PDF برسالة واضحة
+    from weasyprint import HTML
+except Exception as _exc:  # pragma: no cover
+    HTML = None
+    _WEASY_ERR = _exc
+
 AR = "٠١٢٣٤٥٦٧٨٩"
 GRADES = ["ممتاز", "جيد جدًا", "جيد", "مقبول", "دعم"]
 W = {
     "F": dict(
         students="الطالبات",
+        got="الحاصلات",
+        name_col="اسم الطالبة",
         tested="الطالبات المختبرات",
         need="طالبات يحتجن دعمًا",
         absent="غائبة",
@@ -23,6 +30,8 @@ W = {
     ),
     "M": dict(
         students="الطلاب",
+        got="الحاصلين",
+        name_col="اسم الطالب",
         tested="الطلاب المختبرون",
         need="طلاب يحتاجون دعمًا",
         absent="غائب",
@@ -38,14 +47,6 @@ W = {
 
 def ar(v):
     return "".join(AR[int(c)] if c.isdigit() else ("٫" if c == "." else c) for c in str(v))
-
-
-def pct1(v):
-    return f"{int(v * 10 + 1e-9) / 10:.1f}%"
-
-
-def num(v):
-    return f"{int(v)}" if float(v).is_integer() else f"{v:g}"
 
 
 def e(s):
@@ -94,26 +95,11 @@ def compute(names, key, scores, student_answers=None):
             continue
 
         earned_map = scores[n]
-        ans_map = (student_answers or {}).get(n, {})
         s = sum(earned_map.get(k["q"], 0) for k in key)
         p = (s / mx * 100) if mx else 0.0
         g = grade_of(p)
 
-        wrong_qs = []
-        for k in key:
-            q_id = k["q"]
-            got_pts = earned_map.get(q_id, 0)
-            if k.get("essay"):
-                if got_pts < k["marks"]:
-                    wrong_qs.append(str(q_id))
-            else:
-                expected = str(k.get("answer") or "").strip().upper()
-                given = str(ans_map.get(q_id) or "").strip().upper()
-                if expected and given:
-                    if given != expected:
-                        wrong_qs.append(str(q_id))
-                elif got_pts <= 0:
-                    wrong_qs.append(str(q_id))
+        wrong_qs = [str(k["q"]) for k in key if earned_map.get(k["q"], 0) < k["marks"]]
 
         rows.append(
             dict(
@@ -202,7 +188,7 @@ def suggest_actions(st, gender):
         actions.append(f"مناقشة الأسئلة ذات النسبة المنخفضة ({q_nums}) مع {w['students']} ومعالجة أسباب الأخطاء الشائعة.")
     if st["need"] > 0:
         actions.append(
-            f"متابعة {w['students']} الحاصلين على أقل من 50% ({st['need']}) بخطة دعم قصيرة وإعادة التقييم."
+            f"متابعة {w['students']} {w['got']} على أقل من 50% ({st['need']}) بخطة دعم قصيرة وإعادة التقييم."
         )
     if st["dist"][0]["n"] > 0:
         actions.append(
@@ -211,47 +197,55 @@ def suggest_actions(st, gender):
     return actions or ["الاستمرار في تعزيز المهارات المتقنة بأنشطة إثرائية وتطبيقات متنوعة."]
 
 
-CSS = """
-@page { size: A4; margin: 0; }
+CSS_TEMPLATE = """
+@page {
+  size: A4;
+  margin: 7mm 8.5mm 12mm 8.5mm;
+  @bottom-center {
+    content: "@FOOT@ — صفحة " counter(page) " من " counter(pages);
+    font-family: 'Times New Roman', 'Amiri', serif;
+    font-size: 7.8pt; color: #64736d; direction: rtl;
+  }
+}
 * { box-sizing: border-box; }
 body { margin: 0; font-family: 'Times New Roman', 'Amiri', serif; color: #1a2421; direction: rtl; background: #fff; }
-.page { width: 210mm; height: 297mm; padding: 7mm 8.5mm; overflow: hidden; page-break-after: always; position: relative; }
-.page:last-child { page-break-after: auto; }
+table { font-size: inherit; }
+.p1 { page-break-after: always; }
 
 .top-bar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5pt solid #255c43; padding-bottom: 1.2mm; font-size: 8.8pt; color: #3b4b45; }
 .doc-title { text-align: center; font-size: 13pt; font-weight: 700; margin: 1.8mm 0 0.8mm; color: #14221c; }
 .prep-by { text-align: center; font-size: 9pt; color: #4a5953; margin-bottom: 2mm; }
 
-.kpis { display: flex; gap: 2mm; margin-bottom: 2mm; }
+.kpis { display: flex; margin-bottom: 2mm; }
 .kpi { flex: 1; border: 0.7pt solid #cfd8d4; border-radius: 1.5mm; text-align: center; padding: 1.2mm 1mm; background: #fcfdfd; }
+.kpi + .kpi { margin-right: 2mm; }
 .kpi b { display: block; font-size: 14.5pt; color: #14221c; }
 .kpi span { font-size: 8.8pt; color: #45544e; }
 
-.panel { border: 0.7pt solid #d4dcd8; border-radius: 1.5mm; padding: 1.8mm 2.2mm; margin-bottom: 2mm; background: #fff; }
+.panel { border: 0.7pt solid #d4dcd8; border-radius: 1.5mm; padding: 1.8mm 2.2mm; margin-bottom: 2mm; background: #fff; page-break-inside: avoid; }
 .panel-title { font-size: 10pt; font-weight: 700; margin: 0 0 1.2mm; color: #1b2e26; }
 
-.skill-row { display: flex; align-items: center; gap: 2mm; margin: 0.9mm 0; font-size: 8.8pt; }
-.skill-name { width: 78mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skill-track { flex: 1; height: 3.8mm; background: #eef1f0; border-radius: 1mm; overflow: hidden; }
+.skill-row { display: flex; align-items: center; margin: 0.9mm 0; font-size: @F_SKILL@pt; }
+.skill-name { width: 82mm; }
+.skill-track { flex: 1; height: 3.8mm; background: #eef1f0; border-radius: 1mm; overflow: hidden; margin: 0 2mm; }
 .skill-fill { height: 100%; background: #4f86c6; }
 .skill-pct { width: 13mm; text-align: left; font-weight: 700; font-size: 8.6pt; }
 
-.mid-row { display: flex; gap: 2mm; margin-bottom: 2mm; }
+.mid-row { display: flex; margin-bottom: 2mm; }
 .mid-row .panel { margin-bottom: 0; }
 .dist-box { width: 50mm; }
-.q-box { flex: 1; }
+.q-box { flex: 1; margin-right: 2mm; }
 
-.vchart { position: relative; height: 42mm; border-bottom: 0.8pt solid #889690; display: flex; align-items: flex-end; gap: 1.2mm; padding: 3.5mm 1mm 0; }
-.threshold-line { position: absolute; left: 0; right: 0; bottom: 50%; border-top: 0.9pt dashed #7a8882; pointer-events: none; z-index: 1; }
-.vcol { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; z-index: 2; }
+.vchart { position: relative; height: @CH@mm; border-bottom: 0.8pt solid #889690; display: flex; align-items: flex-end; padding: 0 1mm; }
+.threshold-line { position: absolute; left: 0; right: 0; bottom: @TH@mm; border-top: 0.9pt dashed #7a8882; }
+.vcol { flex: 1; min-width: 0; height: @CH@mm; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
 .vval { font-size: 7.2pt; font-weight: 700; margin-bottom: 0.5mm; }
 .vbar { width: 72%; border-radius: 0.6mm 0.6mm 0 0; }
-
-.vlabels { display: flex; gap: 1.2mm; padding: 0.7mm 1mm 0; }
-.vlabels div { flex: 1; text-align: center; font-size: 7pt; line-height: 1.15; color: #2b3833; }
+.vlabels { display: flex; padding: 0.7mm 1mm 0; }
+.vlabels div { flex: 1; min-width: 0; text-align: center; font-size: 7pt; line-height: 1.15; color: #2b3833; }
 .legend-note { text-align: center; font-size: 7.6pt; color: #4c5b55; margin-top: 1mm; }
 
-.actions-list { margin: 0; padding-right: 4.5mm; font-size: 9pt; line-height: 1.45; }
+.actions-list { margin: 0; padding-right: 4.5mm; font-size: @F_ACT@pt; line-height: 1.45; }
 .actions-list li { margin-bottom: 0.6mm; }
 
 .p2-title { text-align: center; font-size: 12pt; font-weight: 700; margin: 0 0 1mm; }
@@ -261,28 +255,50 @@ table.res-tbl th, table.res-tbl td { border: 0.6pt solid #9aa8a2; padding: 0.8mm
 table.res-tbl th { background: #eef3f1; font-weight: 700; }
 table.res-tbl td.nm { text-align: right; }
 table.res-tbl tr.low-row td { background: #fbe4ea; }
+table.res-tbl tr, table.grp-tbl tr { page-break-inside: avoid; }
 
 table.grp-tbl { width: 100%; border-collapse: collapse; margin-bottom: 1.5mm; }
 table.grp-tbl th, table.grp-tbl td { border: 0.6pt solid #9aa8a2; padding: 0.8mm 1.2mm; text-align: right; vertical-align: top; }
 table.grp-tbl th { background: #eef3f1; text-align: center; }
 table.grp-tbl td.cnt { text-align: center; width: 12mm; font-weight: 700; }
 
-.absent-box { border: 0.7pt solid #c8d2ce; border-radius: 1.5mm; padding: 1.4mm 2mm; background: #fafcfb; line-height: 1.4; }
-.pg-foot { position: absolute; bottom: 4.5mm; left: 8.5mm; right: 8.5mm; display: flex; justify-content: space-between; font-size: 7.8pt; color: #64736d; }
+.absent-box { border: 0.7pt solid #c8d2ce; border-radius: 1.5mm; padding: 1.4mm 2mm; background: #fafcfb; line-height: 1.4; page-break-inside: avoid; }
 """
 
 
-def _html(meta, st, actions, f2):
+def _css_str(s: str) -> str:
+    """نص آمن داخل سلسلة CSS."""
+    return str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
+
+
+def _css(doc_title: str, s1: float) -> str:
+    ch = round(36.0 * s1, 1)            # ارتفاع منطقة الرسم (مم)
+    bar_max = ch - 5.5                  # أعلى عمود = 100% (يترك مكانًا لرقم النسبة)
+    return (
+        CSS_TEMPLATE.replace("@FOOT@", _css_str(doc_title))
+        .replace("@F_SKILL@", f"{8.8 * s1:.1f}")
+        .replace("@F_ACT@", f"{9.0 * s1:.1f}")
+        .replace("@CH@", f"{ch}")
+        .replace("@TH@", f"{bar_max * 0.5:.2f}")  # خط 50% عند نصف مقياس الأعمدة تمامًا
+    )
+
+
+def _html(meta, st, actions, f2, s1=1.0):
     w = W[meta["gender"]]
+    year = meta.get("year") or "١٤٤٨هـ"
     grade_full = f"{meta['grade']} {meta['stage']}"
     prepared_by = meta.get("prepared_by") or "الإشراف الأكاديمي والجودة – مدارس سهما الأهلية"
     header_right = f"مدارس سهما الأهلية – {grade_full} – {w['students']} | الإشراف الأكاديمي والجودة"
-    header_left = f"{meta['sem']} ١٤٤٨هـ"
-    doc_title = f"تقرير تحليل نتائج {meta['ttype']} – {meta['subject']} – الصف {grade_full} – ١٤٤٨هـ"
+    header_left = f"{meta['sem']} {year}"
+    doc_title = f"تقرير تحليل نتائج {meta['ttype']} – {meta['subject']} – الصف {grade_full} – {year}"
 
-    h = [f"<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>"]
+    ch = 36.0 * s1
+    bar_max = ch - 5.5
 
-    h.append("<div class='page'>")
+    h = [f"<html><head><meta charset='utf-8'><style>{_css(doc_title, s1)}</style></head><body>"]
+
+    # ===== الصفحة الأولى =====
+    h.append("<div class='p1'>")
     h.append(f"<div class='top-bar'><span>{e(header_right)}</span><span>{e(header_left)}</span></div>")
     h.append(f"<div class='doc-title'>{e(doc_title)}</div>")
     h.append(f"<div class='prep-by'>إعداد: {e(prepared_by)}</div>")
@@ -304,7 +320,7 @@ def _html(meta, st, actions, f2):
             "<div class='skill-row'>"
             f"<div class='skill-name'>{e(sk['label_with_q'])}</div>"
             "<div class='skill-track'>"
-            f"<div class='skill-fill' style='width:{max(v, 0.5):.2f}%'></div>"
+            f"<div class='skill-fill' style='width:{max(min(v, 100.0), 0.5):.2f}%'></div>"
             "</div>"
             f"<div class='skill-pct'>{pct1(v)}</div>"
             "</div>"
@@ -314,37 +330,33 @@ def _html(meta, st, actions, f2):
     h.append("<div class='mid-row'>")
     dmax = max([d["n"] for d in st["dist"]] + [1])
     dist_colors = {
-        "ممتاز": "#4f86c6",
-        "جيد جدًا": "#6ba3d6",
-        "جيد": "#89bce3",
-        "مقبول": "#a9d0eb",
-        "دعم": "#e57373",
+        "ممتاز": "#4f86c6", "جيد جدًا": "#6ba3d6", "جيد": "#89bce3",
+        "مقبول": "#a9d0eb", "دعم": "#e57373",
     }
     h.append(f"<div class='panel dist-box'><div class='panel-title'>توزيع {w['students']} حسب التقدير</div><div class='vchart'>")
     for d in st["dist"]:
-        pct_h = (d["n"] / dmax) * 82.0
-        lbl_g = "يحتاج دعمًا" if d["g"] == "دعم" else d["g"]
+        bar_mm = max(d["n"] / dmax * bar_max, 0.6)
         h.append(
             "<div class='vcol'>"
             f"<div class='vval'>{d['n']}</div>"
-            f"<div class='vbar' style='height:{max(pct_h, 1.5):.1f}%;background:{dist_colors.get(d['g'], '#4f86c6')}'></div>"
+            f"<div class='vbar' style='height:{bar_mm:.2f}mm;background:{dist_colors.get(d['g'], '#4f86c6')}'></div>"
             "</div>"
         )
     h.append("</div><div class='vlabels'>")
     for d in st["dist"]:
-        lbl_g = "يحتاج دعمًا" if d["g"] == "دعم" else d["g"]
+        lbl_g = w["support_label"] if d["g"] == "دعم" else d["g"]
         h.append(f"<div>{e(lbl_g)}</div>")
     h.append("</div></div>")
 
     h.append("<div class='panel q-box'><div class='panel-title'>نسبة الإجابة الصحيحة لكل سؤال</div><div class='vchart'>")
     h.append("<div class='threshold-line'></div>")
     for q in st["qs"]:
-        qp = q["pct"]
+        qp = max(0.0, min(q["pct"], 100.0))
         bar_col = "#4f86c6" if qp >= 50.0 else "#e57373"
         h.append(
             "<div class='vcol'>"
-            f"<div class='vval' style='color:{bar_col}'>{pct1(qp)}</div>"
-            f"<div class='vbar' style='height:{max(qp * 0.82, 1.5):.1f}%;background:{bar_col}'></div>"
+            f"<div class='vval' style='color:{bar_col}'>{pct_round(qp)}%</div>"
+            f"<div class='vbar' style='height:{max(qp / 100.0 * bar_max, 0.6):.2f}mm;background:{bar_col}'></div>"
             "</div>"
         )
     h.append("</div><div class='vlabels'>")
@@ -357,10 +369,10 @@ def _html(meta, st, actions, f2):
     for act in actions:
         h.append(f"<li>{e(act)}</li>")
     h.append("</ol></div>")
+    h.append("</div>")  # p1
 
-    h.append(f"<div class='pg-foot'><span>{e(doc_title)}</span><span>صفحة 1</span></div></div>")
-
-    h.append(f"<div class='page' style='font-size:{f2}pt'>")
+    # ===== الصفحة الثانية (تتدفق إلى صفحات إضافية عند الحاجة بدل القص) =====
+    h.append(f"<div class='p2' style='font-size:{f2}pt'>")
     h.append(f"<div class='p2-title'>نتائج {w['students']}</div>")
     h.append(
         "<div class='p2-sub'>الإتقان: إجابة السؤال الخاص بالمهارة إجابة صحيحة. "
@@ -368,7 +380,7 @@ def _html(meta, st, actions, f2):
     )
     h.append(
         "<table class='res-tbl'><thead><tr>"
-        "<th>م</th><th>اسم الطالبة</th><th>الدرجة</th><th>النسبة</th>"
+        f"<th>م</th><th>{e(w['name_col'])}</th><th>الدرجة</th><th>النسبة</th>"
         "<th>الأسئلة الخاطئة</th><th>التقدير</th><th>المتابعة</th>"
         "</tr></thead><tbody>"
     )
@@ -380,17 +392,17 @@ def _html(meta, st, actions, f2):
             )
         else:
             row_cls = " class='low-row'" if r["pct"] < 50 else ""
-            wrong_str = "، ".join(r["wrong_qs"]) if r["wrong_qs"] else "غير متاح"
+            wrong_str = "، ".join(r["wrong_qs"]) if r["wrong_qs"] else "لا يوجد"
             disp_grade = w["support_label"] if r["grade"] == "دعم" else r["grade"]
             h.append(
                 f"<tr{row_cls}><td>{idx_r}</td><td class='nm'>{e(r['name'])}</td>"
-                f"<td>{num(r['sum'])}/{num(st['max'])}</td><td>{int(round(r['pct']))}%</td>"
+                f"<td>{num(r['sum'])}/{num(st['max'])}</td><td>{pct_round(r['pct'])}%</td>"
                 f"<td>{e(wrong_str)}</td><td>{e(disp_grade)}</td><td>{e(r['followup'])}</td></tr>"
             )
     h.append("</tbody></table>")
 
     h.append("<div class='p2-title' style='font-size:1.1em;margin-top:1.5mm'>مجموعات الدعم حسب المهارة</div>")
-    h.append("<table class='grp-tbl'><thead><tr><th>المهارة</th><th>العدد</th><th>الطالبات</th></tr></thead><tbody>")
+    h.append(f"<table class='grp-tbl'><thead><tr><th>المهارة</th><th>العدد</th><th>{e(w['students'])}</th></tr></thead><tbody>")
     for sk in st["skills"]:
         weak_txt = "، ".join(sk["weak"]) if sk["weak"] else w["none"]
         h.append(
@@ -403,19 +415,24 @@ def _html(meta, st, actions, f2):
     h.append(
         f"<div class='absent-box'><b>{w['not_tested_title']} ({len(abs_list)}):</b> {e(abs_names_str)}</div>"
     )
-
-    h.append(f"<div class='pg-foot'><span>{e(doc_title)}</span><span>صفحة 2</span></div></div></body></html>")
+    h.append("</div></body></html>")
     return "".join(h)
 
 
+# (تصغير الصفحة الأولى، خط الصفحة الثانية) من الأكبر إلى الأصغر
+_SCALES = [(1.0, 8.5), (1.0, 8.0), (0.95, 7.5), (0.9, 7.0), (0.85, 6.5)]
+
+
 def build_pdf(meta, st, actions):
-    last = None
-    for f2 in [8.5, 8.0, 7.5, 7.0, 6.5, 6.0]:
-        doc = HTML(string=_html(meta, st, actions, f2)).render()
-        last = doc
+    """يبني PDF من صفحتين متى أمكن بخط مقروء؛ وإلا تتدفق الجداول لصفحات إضافية (لا قص للصفوف)."""
+    if HTML is None:
+        raise RuntimeError(f"تعذر تحميل WeasyPrint: {_WEASY_ERR}")
+    for s1, f2 in _SCALES:
+        doc = HTML(string=_html(meta, st, actions, f2, s1)).render()
         if len(doc.pages) <= 2:
             return doc.write_pdf()
-    return last.write_pdf()
+    # فصل كبير: خط مقروء وتتدفق الصفوف على صفحات إضافية مع تكرار رأس الجدول
+    return HTML(string=_html(meta, st, actions, 7.5, 0.9)).render().write_pdf()
 
 
 def pdf_to_pngs(pdf_bytes, scale=2.0):
@@ -440,6 +457,7 @@ def build_png(pages):
 
 def build_docx(pages):
     from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Mm
 
     doc = Document()
@@ -456,7 +474,8 @@ def build_docx(pages):
         pf.space_before = pf.space_after = 0
         if i:
             pf.page_break_before = True
-        para.add_run().add_picture(buf, width=Mm(210), height=Mm(296))
+        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        para.add_run().add_picture(buf, width=Mm(208))
     out = io.BytesIO()
     doc.save(out)
     return out.getvalue()

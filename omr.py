@@ -1,9 +1,4 @@
-"""قراءة جدول «نموذج التظليل» من صورة ورقة الاختبار دون ذكاء اصطناعي.
-
-الفكرة: نبحث في الصورة عن الدوائر المتشابهة الحجم، ثم نجد الأعمدة المتقاربة
-التي تتكرر فيها الدوائر صفًا بعد صف (جدول التظليل)، ثم نقيس نسبة التظليل
-داخل كل دائرة. ترتيب الأعمدة في الورقة من اليسار: D C B A ثم عمود الرقم.
-"""
+"""قراءة أوراق الاختبار: دعم شبكة التظليل مع مسار آمن للأوراق الحرة."""
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
@@ -22,10 +17,10 @@ def load_image(path_or_file):
 
 
 def _circles(gray):
-    """دوائر مرشحة: كل شكل مغلق قريب من الدائرة."""
     h, w = gray.shape
-    binv = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                 cv2.THRESH_BINARY_INV, 31, 8)
+    binv = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 8
+    )
     cnts, _ = cv2.findContours(binv, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     out = []
     lo, hi = w * 0.010, w * 0.060
@@ -43,7 +38,6 @@ def _circles(gray):
         if circ < 0.65:
             continue
         out.append((x + cw / 2, y + ch / 2, (cw + ch) / 4))
-    # إزالة الدوائر المتداخلة (الحد الداخلي والخارجي لنفس الدائرة)
     out.sort(key=lambda t: -t[2])
     kept = []
     for cx, cy, r in out:
@@ -63,46 +57,7 @@ def _cluster(vals, tol):
     return groups
 
 
-def _order(pts):
-    pts = np.array(pts, dtype=np.float32).reshape(4, 2)
-    s, d = pts.sum(1), np.diff(pts, axis=1).ravel()
-    return np.float32([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]])
-
-
-def _flatten_page(img):
-    """إن ظهرت حواف الورقة في الصورة نقصّها ونصحح زاوية التصوير إلى ورقة A4 مستوية."""
-    h, w = img.shape[:2]
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (7, 7), 0)
-    best = None
-    for mode in ("otsu", "canny"):
-        if mode == "otsu":
-            _, b = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        else:
-            b = cv2.dilate(cv2.Canny(gray, 40, 120), np.ones((5, 5), np.uint8))
-        cnts, _ = cv2.findContours(b, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:3]:
-            a = cv2.contourArea(c)
-            if a < 0.25 * w * h or a > 0.985 * w * h:
-                continue
-            ap = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
-            if len(ap) == 4 and cv2.isContourConvex(ap):
-                if best is None or a > best[0]:
-                    best = (a, ap)
-        if best:
-            break
-    if best is None:
-        return img
-    src = _order(best[1])
-    W = 1654
-    H = int(W * 1.4142)
-    dst = np.float32([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]])
-    return cv2.warpPerspective(img, cv2.getPerspectiveTransform(src, dst), (W, H),
-                               borderValue=(255, 255, 255))
-
-
 def _deskew(img):
-    """تصحيح ميل بسيط اعتمادًا على الخطوط الأفقية الطويلة في الورقة."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 50, 150)
     w = gray.shape[1]
@@ -125,7 +80,6 @@ def _deskew(img):
 
 
 def find_grid(img):
-    """يعيد مواقع الخلايا: rows (قائمة صفوف، كل صف 4 مراكز بترتيب A B C D) ونصف القطر."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     cs = _circles(gray)
     if len(cs) < 8:
@@ -133,7 +87,6 @@ def find_grid(img):
     r_med = float(np.median([c[2] for c in cs]))
     cs = [c for c in cs if 0.6 * r_med <= c[2] <= 1.6 * r_med]
     best = None
-    # نجرب كل حجم دائرة شائع، لأن دوائر الأسئلة (Ⓐ) قد تكون بحجم مختلف
     radii = sorted(set(round(c[2]) for c in cs))
     tried = set()
     for rr in radii:
@@ -148,7 +101,6 @@ def find_grid(img):
         if len(cols) < 4:
             continue
         xs = [float(np.median(g)) for g in cols]
-        # أطول سلسلة أعمدة متجاورة بمسافات متساوية تقريبًا
         for i in range(len(xs) - 3):
             run = [i]
             for j in range(i + 1, len(xs)):
@@ -168,7 +120,6 @@ def find_grid(img):
                 continue
             run = run[:5]
             cand_x = [xs[k] for k in run]
-            # الصفوف: دوائر قريبة من هذه الأعمدة
             pts = [c for c in sel if min(abs(c[0] - x) for x in cand_x) <= 0.7 * r]
             rows = _cluster([c[1] for c in pts], 0.8 * r)
             rows = [g for g in rows if len(g) >= 3]
@@ -178,7 +129,6 @@ def find_grid(img):
     if best is None:
         return None
     _, cand_x, row_ys, r = best
-    # سد الصفوف التي لم تُكتشف دوائرها (تظليل كثيف مثلًا) بالاعتماد على تباعد الصفوف المنتظم
     if len(row_ys) >= 3:
         diffs = np.diff(row_ys)
         pitch = float(np.median(diffs[diffs < 1.5 * np.min(diffs)])) if len(diffs) else 0
@@ -189,20 +139,27 @@ def find_grid(img):
                 filled.append(filled[-1] + (y - filled[-1]) / (k - t + 1))
             filled.append(y)
         row_ys = filled
-    # إن وُجد عمود الرقم (خمسة أعمدة) فهو أقصى اليمين
     bubble_x = cand_x[:4]
-    order = sorted(bubble_x)  # من اليسار: D C B A
+    order = sorted(bubble_x)
     abcd = [order[3], order[2], order[1], order[0]]
     rows = [[(x, y) for x in abcd] for y in row_ys]
     return {"rows": rows, "r": r, "pitch": (order[3] - order[0]) / 3}
 
 
 def read_sheet(img):
-    """يقرأ الإجابات. يعيد dict فيه answers (قائمة)، marks (نِسب التظليل)، وصورة خانة الاسم."""
-    img = _deskew(_flatten_page(img))
+    img = _deskew(img)
+    h_img, w_img = img.shape[:2]
+    default_strip = img[0:int(h_img * 0.25), :, ::-1]
+
     grid = find_grid(img)
     if grid is None:
-        return {"ok": False, "error": "لم يُعثر على جدول التظليل في الصورة."}
+        return {
+            "ok": False,
+            "error": "لا توجد شبكة تظليل قياسية؛ يمكن التصحيح التلقائي من مفتاح الإجابة أو إدخال الإجابات.",
+            "name_strip": default_strip,
+            "answers": [],
+        }
+
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     r = grid["r"]
     ys = [row[0][1] for row in grid["rows"]]
@@ -213,10 +170,12 @@ def read_sheet(img):
     region = gray[y0:y1, x0:x1]
     thr, _ = cv2.threshold(region, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     thr = min(thr, 170)
+
     bb, gg, rr_ = [img[:, :, i].astype(np.int16) for i in range(3)]
-    red = (rr_ - gg > 50) & (rr_ - bb > 40)          # علامات المعلم بالأحمر لا تُحسب تظليلًا
+    red = (rr_ - gg > 50) & (rr_ - bb > 40)
     dark = ((gray < thr) & ~red).astype(np.uint8)
     yy, xx = np.ogrid[:gray.shape[0], :gray.shape[1]]
+
     answers, ratios = [], []
     for row in grid["rows"]:
         vals = []
@@ -239,7 +198,7 @@ def read_sheet(img):
             answers.append({"choice": CHOICES[srt[0]], "state": "unsure"})
         else:
             answers.append({"choice": CHOICES[srt[0]], "state": "ok"})
-    # صورة شريط الاسم: فوق جدول التظليل
+
     pitch_y = (ys[-1] - ys[0]) / max(len(ys) - 1, 1) if len(ys) > 1 else 3 * r
     ny0 = int(max(0, ys[0] - 4.2 * pitch_y))
     ny1 = int(max(ny0 + 10, ys[0] - 1.6 * pitch_y))

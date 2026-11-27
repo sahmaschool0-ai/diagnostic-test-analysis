@@ -1,223 +1,249 @@
-"""قراءة جدول «نموذج الإجابة» الموحد: رقم السؤال، الإجابة الصحيحة، الدرس والمهارة المقاسة.
-- ملف Word: يُقرأ النص مباشرة وبدقة كاملة.
-- صورة أو PDF: يُكتشف الجدول وتُقرأ خلاياه ببرنامج Tesseract المجاني (عربي وإنجليزي).
-المهارة تؤخذ من الجزء الذي بعد النقطتين (الدرس: المهارة)، لأن المهارة ليست اسم الدرس.
-"""
+"""قراءة جدول «نموذج الإجابة» الموحد (عربي / إنجليزي / مختلط)."""
 import re
+from typing import Dict, List
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-LETTER = {"A": "A", "B": "B", "C": "C", "D": "D", "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D"}
+LETTER_MAP = {
+    "A": "A", "B": "B", "C": "C", "D": "D",
+    "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D",
+}
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 
-def clean_skill(t):
-    t = re.sub(r"\s+", " ", str(t or "")).strip()
-    parts = re.split(r"[:：]", t)
-    s = parts[-1].strip() if len(parts) > 1 and parts[-1].strip() else t
-    return s.strip(" .،-–")
+def clean_skill(text: str) -> str:
+    """تنظيف اسم المهارة مع الحفاظ على النصوص الإنجليزية والعربية دون تشويه."""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not t or t.lower() in ("nan", "none"):
+        return ""
+    if ":" in t or "：" in t:
+        parts = [p.strip() for p in re.split(r"[:：]", t) if p.strip()]
+        if len(parts) >= 2 and len(parts[-1]) >= 3:
+            t = parts[-1]
+    return t.strip(" .،-–|")
 
 
-def clean_answer(t):
-    t = str(t or "").strip()
+def clean_answer(text: str) -> str:
+    t = str(text or "").strip()
+    if not t:
+        return ""
     if "مقال" in t:
         return "مقالي"
-    for c in t.upper():
-        if c in LETTER:
-            return LETTER[c]
+    for ch in t.upper():
+        if ch in LETTER_MAP:
+            return LETTER_MAP[ch]
     return ""
 
 
-def clean_q(t):
-    m = re.search(r"\d+", str(t or "").translate(DIGITS))
+def clean_q(text: str) -> str:
+    m = re.search(r"\d+", str(text or "").translate(DIGITS))
     return m.group(0) if m else ""
 
 
-def _map_columns(headers):
-    """يحدد أعمدة: رقم السؤال، الإجابة، المهارة، الدرجة (إن وُجدت) من نصوص العناوين."""
-    idx = {}
+def _map_columns(headers: List[str]) -> Dict[str, int]:
+    idx: Dict[str, int] = {}
     for i, h in enumerate(headers):
-        h = re.sub(r"\s+", " ", h or "")
-        if "رقم" in h and "q" not in idx:
+        norm = re.sub(r"\s+", " ", str(h or "")).strip().lower()
+        if ("رقم" in norm or "question" in norm or norm in ("q", "#")) and "q" not in idx:
             idx["q"] = i
-        elif "الإجابة" in h or "الاجابة" in h:
+        elif ("إجابة" in norm or "اجابة" in norm or "answer" in norm or "key" in norm):
             idx.setdefault("a", i)
-        elif ("المقاسة" in h or "الدرس" in h) and "s" not in idx:
-            idx["s"] = i
-        elif "المهارة" in h and "مصدر" not in h:
-            idx.setdefault("s", i)
-        elif "الدرجة" in h:
+        elif ("مهارة" in norm or "skill" in norm or "مقاسة" in norm):
+            if "مصدر" not in norm:
+                idx.setdefault("s", i)
+        elif ("درجة" in norm or "mark" in norm or "score" in norm):
             idx.setdefault("m", i)
     return idx
 
 
-def _rows_to_key(rows, idx):
-    key = []
+def _rows_to_key(rows: List[List[str]], idx: Dict[str, int]) -> List[Dict[str, object]]:
+    key: List[Dict[str, object]] = []
     for r in rows:
-        get = lambda k: r[idx[k]] if k in idx and idx[k] < len(r) else ""
-        q = clean_q(get("q"))
+        def get_col(k: str) -> str:
+            return r[idx[k]] if k in idx and idx[k] < len(r) else ""
+
+        q = clean_q(get_col("q"))
         if not q:
             continue
-        m = clean_q(get("m")) if "m" in idx else ""
-        key.append(dict(q=q, answer=clean_answer(get("a")), marks=int(m) if m else 1, skill=clean_skill(get("s"))))
+        m_str = clean_q(get_col("m")) if "m" in idx else ""
+        marks = int(m_str) if m_str and int(m_str) > 0 else 1
+        key.append({
+            "q": q,
+            "answer": clean_answer(get_col("a")),
+            "marks": marks,
+            "skill": clean_skill(get_col("s")),
+        })
     return key
 
 
-def parse_docx(path):
+def parse_docx(path: str) -> List[Dict[str, object]]:
     from docx import Document
-    d = Document(path)
-    for t in d.tables:
-        cells = [[c.text.strip() for c in row.cells] for row in t.rows]
+
+    doc = Document(path)
+    for tbl in doc.tables:
+        cells = [[c.text.strip() for c in row.cells] for row in tbl.rows]
         if not cells:
             continue
         idx = _map_columns(cells[0])
         if "q" in idx and ("a" in idx or "s" in idx):
-            key = _rows_to_key(cells[1:], idx)
-            if key:
-                return key
+            parsed = _rows_to_key(cells[1:], idx)
+            if parsed:
+                return parsed
     return []
 
 
-# ---------- الصور وملفات PDF ----------
-def _lines(mask, axis, min_frac):
-    prof = mask.sum(axis=axis) / 255
+def _lines(mask: np.ndarray, axis: int, min_frac: float) -> List[int]:
+    prof = mask.sum(axis=axis) / 255.0
     length = mask.shape[axis]
     pos = np.where(prof > min_frac * length)[0]
-    groups = []
+    groups: List[List[int]] = []
     for p in pos:
         if groups and p - groups[-1][-1] <= 3:
-            groups[-1].append(p)
+            groups[-1].append(int(p))
         else:
-            groups.append([p])
+            groups.append([int(p)])
     return [int(np.mean(g)) for g in groups]
 
 
-def _find_table(gray):
-    binv = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 10)
+def _find_table(gray: np.ndarray):
+    binv = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 10
+    )
     h, w = gray.shape
-    hm = cv2.morphologyEx(binv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(w // 25, 20), 1)))
-    vm = cv2.morphologyEx(binv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(h // 60, 15))))
+    hm = cv2.morphologyEx(
+        binv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(w // 25, 20), 1))
+    )
+    vm = cv2.morphologyEx(
+        binv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(h // 60, 15)))
+    )
     grid = cv2.dilate(hm | vm, np.ones((3, 3), np.uint8))
     cnts, _ = cv2.findContours(grid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
         return None
     x, y, cw, ch = cv2.boundingRect(max(cnts, key=cv2.contourArea))
-    if cw < w * 0.3 or ch < h * 0.08:
+    if cw < w * 0.25 or ch < h * 0.08:
         return None
-    hs = _lines(hm[y:y + ch, x:x + cw], 1, 0.5)
-    vs = _lines(vm[y:y + ch, x:x + cw], 0, 0.5)
+    hs = _lines(hm[y : y + ch, x : x + cw], 1, 0.45)
+    vs = _lines(vm[y : y + ch, x : x + cw], 0, 0.45)
     if len(hs) < 3 or len(vs) < 3:
         return None
     return x, y, [y + v for v in hs], [x + v for v in vs]
 
 
-def _ocr(img, lang, cfg):
+def _ocr(img: np.ndarray, lang: str, cfg: str) -> str:
     import pytesseract
+
     return pytesseract.image_to_string(img, lang=lang, config=cfg).strip()
 
 
-def _cell(gray, x0, x1, y0, y1, pad=5):
-    c = gray[y0 + pad:y1 - pad, x0 + pad:x1 - pad]
+def _prep_cell(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int, scale: float = 2.5, pad: int = 5):
+    c = gray[max(0, y0 + pad) : max(0, y1 - pad), max(0, x0 + pad) : max(0, x1 - pad)]
     if c.size == 0:
         return None
-    c = cv2.resize(c, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+    c = cv2.resize(c, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     _, c = cv2.threshold(c, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return cv2.copyMakeBorder(c, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
 
 
-COMMON = {"من", "في", "إلى", "على", "عن", "و", "أو", "مع"}
+def _skill_text_bilingual(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> str:
+    """قراءة المهارة بدعم عربي + إنجليزي (ara+eng) واختيار النتيجة الأوضح."""
+    candidates: List[str] = []
+    for scale in (2.5, 3.0):
+        im = _prep_cell(gray, x0, x1, y0, y1, scale=scale, pad=5)
+        if im is None:
+            continue
+        for lang in ("ara+eng", "eng", "ara"):
+            for psm in ("6", "7"):
+                try:
+                    txt = _ocr(im, lang, f"--psm {psm}")
+                except Exception:
+                    txt = ""
+                cleaned = clean_skill(txt)
+                if cleaned:
+                    candidates.append(cleaned)
+
+    if not candidates:
+        return ""
+
+    def score_text(s: str) -> float:
+        tokens = re.findall(r"[A-Za-z\u0600-\u06FF]+", s)
+        valid = sum(len(tok) for tok in tokens if len(tok) >= 2)
+        noise = sum(1 for tok in tokens if len(tok) == 1 and tok.lower() not in ("a", "i", "و"))
+        return valid - (3.0 * noise)
+
+    return max(candidates, key=score_text)
 
 
-def _quality(t):
-    """كلما قلّت الكلمات المبتورة (حرف أو حرفان) كان النص أوضح."""
-    words = re.findall(r"[\u0600-\u06FFA-Za-z]+", t)
-    if not words:
-        return -99
-    bad = sum(1 for w in words if len(w) <= 2 and w not in COMMON)
-    return len(words) - 4 * bad
+def parse_image(pil_img: Image.Image) -> List[Dict[str, object]]:
+    pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
+    if pil_img.width < 1500:
+        k = 1500 / pil_img.width
+        pil_img = pil_img.resize((int(pil_img.width * k), int(pil_img.height * k)), Image.LANCZOS)
 
-
-def _skill_text(gray, x0, x1, y0, y1):
-    best, bq = "", -99
-    for scale in (2.5, 2.0, 3.0):
-        c = gray[y0 + 5:y1 - 5, x0 + 5:x1 - 5]
-        if c.size == 0:
-            break
-        c = cv2.resize(c, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        _, c = cv2.threshold(c, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        c = cv2.copyMakeBorder(c, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-        for psm in ("6", "7"):
-            t = _ocr(c, "ara", "--psm " + psm)
-            q = _quality(t)
-            if q > bq:
-                best, bq = t, q
-        if bq > 0 and not any(len(w) <= 2 and w not in COMMON for w in re.findall(r"[\u0600-\u06FF]+", best)):
-            break
-    return best
-
-
-def parse_image(pil):
-    pil = ImageOps.exif_transpose(pil).convert("RGB")
-    if pil.width < 1400:
-        k = 1400 / pil.width
-        pil = pil.resize((int(pil.width * k), int(pil.height * k)), Image.LANCZOS)
-    gray = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2GRAY)
-    t = _find_table(gray)
-    if not t:
+    gray = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2GRAY)
+    table = _find_table(gray)
+    if not table:
         return []
-    _, _, ys, xs = t
+
+    _, _, ys, xs = table
     ncol = len(xs) - 1
-    header = []
+
+    headers = []
     for c in range(ncol):
-        im = _cell(gray, xs[c], xs[c + 1], ys[0], ys[1])
-        header.append(_ocr(im, "ara", "--psm 6") if im is not None else "")
-    idx = _map_columns(header)
-    first = 1
-    # إن لم تُقرأ العناوين (أو لم يُكتشف صف العناوين): من اليمين رقم السؤال ثم الإجابة ثم المهارة
+        im = _prep_cell(gray, xs[c], xs[c + 1], ys[0], ys[1], scale=2.2, pad=4)
+        headers.append(_ocr(im, "ara+eng", "--psm 6") if im is not None else "")
+
+    idx = _map_columns(headers)
+    first_row = 1
     if "q" not in idx:
         idx = {"q": ncol - 1, "a": ncol - 2, "s": ncol - 3}
-        first = 0
-    rows = []
-    for r in range(first, len(ys) - 1):
+        first_row = 0
+
+    rows_data: List[List[str]] = []
+    for r in range(first_row, len(ys) - 1):
         row = [""] * ncol
-        for k, c in idx.items():
-            im = _cell(gray, xs[c], xs[c + 1], ys[r], ys[r + 1])
+        for col_key, col_i in idx.items():
+            if col_i < 0 or col_i >= ncol:
+                continue
+            im = _prep_cell(gray, xs[col_i], xs[col_i + 1], ys[r], ys[r + 1], scale=2.5, pad=5)
             if im is None:
                 continue
-            if k in ("q", "m"):
-                row[c] = _ocr(im, "eng", "--psm 7 -c tessedit_char_whitelist=0123456789")
-            elif k == "a":
+            if col_key in ("q", "m"):
+                row[col_i] = _ocr(im, "eng", "--psm 7 -c tessedit_char_whitelist=0123456789")
+            elif col_key == "a":
                 txt = _ocr(im, "eng", "--psm 10 -c tessedit_char_whitelist=ABCD")
-                row[c] = txt or _ocr(im, "ara", "--psm 7")
-            else:
-                row[c] = _skill_text(gray, xs[c], xs[c + 1], ys[r], ys[r + 1])
-        rows.append(row)
-    # رقم سؤال لم يُقرأ: يُكمَّل من تسلسل الصفوف
-    prev = 0
-    for row in rows:
-        q = clean_q(row[idx["q"]])
-        if not q and any(row[c] for k, c in idx.items() if k != "q"):
-            row[idx["q"]] = str(prev + 1)
-        prev = int(clean_q(row[idx["q"]]) or prev)
-    return _rows_to_key(rows, idx)
+                row[col_i] = txt or _ocr(im, "ara+eng", "--psm 7")
+            elif col_key == "s":
+                row[col_i] = _skill_text_bilingual(gray, xs[col_i], xs[col_i + 1], ys[r], ys[r + 1])
+        rows_data.append(row)
+
+    prev_q = 0
+    for row in rows_data:
+        q_val = clean_q(row[idx["q"]])
+        if not q_val and any(row[c] for c in range(ncol) if c != idx["q"]):
+            row[idx["q"]] = str(prev_q + 1)
+        prev_q = int(clean_q(row[idx["q"]]) or prev_q)
+
+    return _rows_to_key(rows_data, idx)
 
 
-def parse_pdf(path):
+def parse_pdf(path: str) -> List[Dict[str, object]]:
     import pypdfium2 as pdfium
+
     pdf = pdfium.PdfDocument(path)
     for i in range(len(pdf)):
-        key = parse_image(pdf[i].render(scale=2.5).to_pil())
-        if key:
-            return key
+        parsed = parse_image(pdf[i].render(scale=2.5).to_pil())
+        if parsed:
+            return parsed
     return []
 
 
-def parse_any(path):
-    p = path.lower()
-    if p.endswith(".docx"):
+def parse_any(path: str) -> List[Dict[str, object]]:
+    low = path.lower()
+    if low.endswith(".docx"):
         return parse_docx(path)
-    if p.endswith(".pdf"):
+    if low.endswith(".pdf"):
         return parse_pdf(path)
     return parse_image(Image.open(path))

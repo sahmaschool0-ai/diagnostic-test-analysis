@@ -9,72 +9,30 @@ from PIL import Image, ImageOps
 
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 SKIP = {
-    "الاسم",
-    "اسم الطالب",
-    "اسم الطالبة",
-    "اسم الطالية",
-    "اسم",
-    "م",
-    "الرقم",
-    "رقم",
-    "كشف",
-    "الصف",
-    "الشعبة",
-    "الفصل",
-    "المجموع",
-    "الدرجة",
-    "ملاحظات",
-    "التوقيع",
-    "الحضور",
-    "الغياب",
+    "الاسم", "اسم الطالب", "اسم الطالبة", "اسم الطالية", "اسم", "م",
+    "الرقم", "رقم", "كشف", "الصف", "الشعبة", "الفصل", "المجموع",
+    "الدرجة", "ملاحظات", "التوقيع", "الحضور", "الغياب",
 }
 BAD_PHRASES = {
-    "اسم الطالبه",
-    "اسم الطالبة",
-    "اسم الطالية",
-    "اسم الطالب",
-    "الاسم",
-    "كشف",
-    "ملاحظات",
+    "اسم الطالبه", "اسم الطالبة", "اسم الطالية", "اسم الطالب",
+    "الاسم", "كشف", "ملاحظات",
 }
 AR_CHAR = re.compile(r"[\u0600-\u06FF]")
 AR_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670]")
 
 HEAD_WORDS = (
-    "كشف",
-    "الصف",
-    "الفصل",
-    "الشعبة",
-    "مدرسة",
-    "مدارس",
-    "وزارة",
-    "إدارة",
-    "ادارة",
-    "المملكة",
-    "العام",
-    "الدراسي",
-    "المادة",
-    "المعلم",
-    "المعلمة",
-    "التاريخ",
-    "اسم الطالب",
-    "اسم الطالبه",
-    "اسم الطالبة",
-    "اسم الطالية",
+    "كشف", "الصف", "الفصل", "الشعبة", "مدرسة", "مدارس", "وزارة",
+    "إدارة", "ادارة", "المملكة", "العام", "الدراسي", "المادة",
+    "المعلم", "المعلمة", "التاريخ", "اسم الطالب", "اسم الطالبه",
+    "اسم الطالبة", "اسم الطالية",
 )
 
 
 def normalize_ar_basic(text: str) -> str:
-    """توحيد الحروف العربية وإزالة التشكيل للمقارنة والتنقية."""
     s = AR_DIACRITICS.sub("", str(text or "").strip())
     for a, b in (
-        ("أ", "ا"),
-        ("إ", "ا"),
-        ("آ", "ا"),
-        ("ى", "ي"),
-        ("ئ", "ي"),
-        ("ؤ", "و"),
-        ("ة", "ه"),
+        ("أ", "ا"), ("إ", "ا"), ("آ", "ا"),
+        ("ى", "ي"), ("ئ", "ي"), ("ؤ", "و"), ("ة", "ه"),
     ):
         s = s.replace(a, b)
     s = re.sub(r"[^\u0600-\u06FF\s]", " ", s)
@@ -82,7 +40,6 @@ def normalize_ar_basic(text: str) -> str:
 
 
 def clean_line(t: str) -> str:
-    """تنظيف السطر من الأرقام والرموز وعلامات التصحيح الجانبية."""
     t = str(t or "").translate(DIGITS)
     t = re.sub(r"^[\s\d.\-–)_(|:/*+•▪▫■□]+", "", t)
     t = re.sub(r"[\s\d.\-–)_(|:/*+•▪▫■□]+$", "", t)
@@ -93,7 +50,6 @@ def clean_line(t: str) -> str:
 
 
 def looks_like_name(t: str) -> bool:
-    """التحقق من أن السطر يبدو كاسم حقيقي وليس عنوانًا أو ضوضاء."""
     if not t:
         return False
     norm = normalize_ar_basic(t)
@@ -113,7 +69,6 @@ def looks_like_name(t: str) -> bool:
 
 
 def similarity_score(a: str, b: str) -> float:
-    """حساب نسبة التشابه بين اسمين بعد التوحيد."""
     ca, cb = normalize_ar_basic(a), normalize_ar_basic(b)
     if not ca or not cb:
         return 0.0
@@ -126,13 +81,11 @@ def similarity_score(a: str, b: str) -> float:
 
 
 def clean_and_deduplicate_names(raw_names: List[str], dup_threshold: float = 0.76) -> List[str]:
-    """تنقية الأسماء المستخرجة ودمج التكرارات المتقاربة لنفس الشخص."""
     cleaned: List[str] = []
     for item in raw_names:
         txt = clean_line(item)
         if not looks_like_name(txt):
             continue
-
         merged = False
         for idx, existing in enumerate(cleaned):
             if similarity_score(txt, existing) >= dup_threshold:
@@ -140,15 +93,12 @@ def clean_and_deduplicate_names(raw_names: List[str], dup_threshold: float = 0.7
                     cleaned[idx] = txt
                 merged = True
                 break
-
         if not merged:
             cleaned.append(txt)
-
     return cleaned
 
 
 def _from_cells(rows: List[List[str]]) -> List[str]:
-    """من جدول: يختار العمود الذي يحتوي على أكثر الأسماء."""
     if not rows:
         return []
     ncol = max(len(r) for r in rows)
@@ -191,22 +141,17 @@ def from_docx(path: str) -> List[str]:
             best = names
     if best:
         return best
-    paras = [p.text for p in d.paragraphs]
-    return clean_and_deduplicate_names(paras)
+    return clean_and_deduplicate_names([p.text for p in d.paragraphs])
 
 
 def from_text(text: str) -> List[str]:
-    lines = str(text or "").splitlines()
-    return clean_and_deduplicate_names(lines)
+    return clean_and_deduplicate_names(str(text or "").splitlines())
 
 
 def _deskew_gray(gray: np.ndarray) -> np.ndarray:
-    """تعديل ميل الصورة بالاعتماد على الخطوط الأفقية الطويلة."""
     edges = cv2.Canny(gray, 50, 150)
     h, w = gray.shape
-    lines = cv2.HoughLinesP(
-        edges, 1, np.pi / 720, 100, minLineLength=max(w // 5, 80), maxLineGap=12
-    )
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 720, 100, minLineLength=max(w // 5, 80), maxLineGap=12)
     if lines is None:
         return gray
     angles = []
@@ -220,9 +165,7 @@ def _deskew_gray(gray: np.ndarray) -> np.ndarray:
     if abs(med_ang) < 0.2:
         return gray
     mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), med_ang, 1.0)
-    return cv2.warpAffine(
-        gray, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-    )
+    return cv2.warpAffine(gray, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
 def _enhance_for_ocr(pil_img: Image.Image) -> np.ndarray:
@@ -231,8 +174,7 @@ def _enhance_for_ocr(pil_img: Image.Image) -> np.ndarray:
     if w < 1800:
         scale = 1800.0 / max(w, 1)
         im = im.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-    gray = np.array(im)
-    gray = _deskew_gray(gray)
+    gray = _deskew_gray(np.array(im))
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     return clahe.apply(gray)
 
@@ -251,11 +193,7 @@ def from_image(pil: Image.Image) -> List[str]:
         except Exception:
             pass
 
-    slices = [
-        proc[0 : int(h * 0.55), 0:w],
-        proc[int(h * 0.40) : h, 0:w],
-    ]
-    for sl in slices:
+    for sl in (proc[0 : int(h * 0.55), 0:w], proc[int(h * 0.40) : h, 0:w]):
         if sl.size == 0:
             continue
         try:

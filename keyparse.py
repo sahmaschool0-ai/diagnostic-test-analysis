@@ -6,11 +6,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-LETTER_MAP = {
-    "A": "A", "B": "B", "C": "C", "D": "D",
-    "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D",
-}
-DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+from common import DIGITS, LETTER_MAP, to_num
 
 
 def clean_skill(text: str) -> str:
@@ -25,15 +21,26 @@ def clean_skill(text: str) -> str:
 
 
 def clean_answer(text: str) -> str:
+    """يستخرج حرف الإجابة (A-D أو أ-ب-ج-د) أو «مقالي».
+
+    لا يؤخذ حرف من داخل كلمة: فـ"Because" أو "الجواب" لا تنتج إجابة،
+    بينما "(ب)" و"الإجابة: ج" و"b" تُقرأ صحيحة.
+    """
     t = str(text or "").strip()
-    if not t:
+    if not t or t.lower() in ("nan", "none"):
         return ""
     if "مقال" in t:
         return "مقالي"
-    for ch in t.upper():
-        if ch in LETTER_MAP:
-            return LETTER_MAP[ch]
-    return ""
+    tokens = [x for x in re.split(r"[^A-Za-z\u0600-\u06FF]+", t) if x]
+    found = {LETTER_MAP[x.upper()] for x in tokens if len(x) == 1 and x.upper() in LETTER_MAP}
+    return found.pop() if len(found) == 1 else ""
+
+
+def clean_marks(text: str) -> float:
+    """درجة السؤال: تقبل الكسور (0.5 / ١٫٥)، والقيمة غير الصالحة أو غير الموجبة = 1."""
+    m = re.search(r"\d+(?:\.\d+)?", str(text or "").translate(DIGITS))
+    v = to_num(m.group(0)) if m else None
+    return float(v) if v and v > 0 else 1.0
 
 
 def clean_q(text: str) -> str:
@@ -45,15 +52,16 @@ def _map_columns(headers: List[str]) -> Dict[str, int]:
     idx: Dict[str, int] = {}
     for i, h in enumerate(headers):
         norm = re.sub(r"\s+", " ", str(h or "")).strip().lower()
-        if ("رقم" in norm or "question" in norm or norm in ("q", "#")) and "q" not in idx:
-            idx["q"] = i
-        elif ("إجابة" in norm or "اجابة" in norm or "answer" in norm or "key" in norm):
-            idx.setdefault("a", i)
-        elif ("مهارة" in norm or "skill" in norm or "مقاسة" in norm):
-            if "مصدر" not in norm:
-                idx.setdefault("s", i)
-        elif ("درجة" in norm or "mark" in norm or "score" in norm):
+        if not norm:
+            continue
+        if ("مهارة" in norm or "skill" in norm or "مقاسة" in norm) and "مصدر" not in norm:
+            idx.setdefault("s", i)
+        elif "درجة" in norm or "mark" in norm or "score" in norm:
             idx.setdefault("m", i)
+        elif "إجابة" in norm or "اجابة" in norm or "answer" in norm or re.search(r"\bkey\b", norm):
+            idx.setdefault("a", i)
+        elif "رقم" in norm or "سؤال" in norm or "question" in norm or norm in ("q", "#", "no", "no."):
+            idx.setdefault("q", i)
     return idx
 
 
@@ -66,8 +74,7 @@ def _rows_to_key(rows: List[List[str]], idx: Dict[str, int]) -> List[Dict[str, o
         q = clean_q(get_col("q"))
         if not q:
             continue
-        m_str = clean_q(get_col("m")) if "m" in idx else ""
-        marks = int(m_str) if m_str and int(m_str) > 0 else 1
+        marks = clean_marks(get_col("m")) if "m" in idx else 1.0
         key.append({
             "q": q,
             "answer": clean_answer(get_col("a")),

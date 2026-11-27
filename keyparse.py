@@ -14,7 +14,6 @@ DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 
 def clean_skill(text: str) -> str:
-    """تنظيف اسم المهارة مع الحفاظ على النصوص الإنجليزية والعربية دون تشويه."""
     t = re.sub(r"\s+", " ", str(text or "")).strip()
     if not t or t.lower() in ("nan", "none"):
         return ""
@@ -148,7 +147,6 @@ def _prep_cell(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int, scale: floa
 
 
 def _skill_text_bilingual(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> str:
-    """قراءة المهارة بدعم عربي + إنجليزي (ara+eng) واختيار النتيجة الأوضح."""
     candidates: List[str] = []
     for scale in (2.5, 3.0):
         im = _prep_cell(gray, x0, x1, y0, y1, scale=scale, pad=5)
@@ -163,7 +161,6 @@ def _skill_text_bilingual(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) 
                 cleaned = clean_skill(txt)
                 if cleaned:
                     candidates.append(cleaned)
-
     if not candidates:
         return ""
 

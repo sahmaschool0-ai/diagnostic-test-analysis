@@ -1,16 +1,14 @@
-
-"""محلل الاختبار – مدارس سهما (Streamlit)
-يرفع المعلم: كشف الأسماء، ونموذج الإجابة بمهاراته، وملف PDF لأوراق الطلاب.
-يقرأ البرنامج التظليل ونموذج الإجابة مجانًا دون ذكاء اصطناعي، ثم تُراجع النتائج قبل الاعتماد،
-ويصدر تقرير التحليل PDF وWord وصورة.
-"""
+"""محلل الاختبار – مدارس سهما (Streamlit)"""
 import hashlib
 import os
 import re
 import tempfile
+from difflib import SequenceMatcher
+from typing import Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
+from PIL import Image
 
 import keyparse
 import names as N
@@ -18,30 +16,44 @@ import omr
 import report as R
 
 st.set_page_config(page_title="محلل الاختبار – مدارس سهما", page_icon="📊", layout="wide")
-st.markdown("""
+st.markdown(
+    """
 <style>
 html, body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"] { direction: rtl; }
-[data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not(.material-icons):not(.material-symbols-rounded) { font-family: 'Times New Roman', 'Amiri', serif; }
+[data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not(.material-icons):not(.material-symbols-rounded) {
+    font-family: 'Times New Roman', 'Amiri', serif;
+}
 [data-testid="stDataFrame"], [data-testid="stDataEditor"] { direction: ltr; }
-.note { border-right: 4px solid #b3261e; background: #fbe9e7; padding: 10px 14px; border-radius: 6px; color: #1c2a26; }
+.rule-box {
+    border-right: 4px solid #255c43;
+    background: #eef6f1;
+    padding: 10px 14px;
+    border-radius: 6px;
+    color: #162620;
+    margin-bottom: 12px;
+}
 .foot { text-align: center; color: #5d6b66; font-size: 14px; line-height: 1.8; margin-top: 30px; }
 </style>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
-GRADES = {"ابتدائي": ["أول", "ثاني", "ثالث", "رابع", "خامس", "سادس"],
-          "متوسط": ["أول", "ثاني", "ثالث"], "ثانوي": ["أول", "ثاني", "ثالث"]}
+GRADES = {
+    "ابتدائي": ["أول", "ثاني", "ثالث", "رابع", "خامس", "سادس"],
+    "متوسط": ["أول", "ثاني", "ثالث"],
+    "ثانوي": ["أول", "ثاني", "ثالث"],
+}
 SUBJECTS = ["لغتي", "رياضيات", "علوم", "اللغة الإنجليزية", "فيزياء", "كيمياء", "أحياء", "أخرى"]
 TTYPES = ["الاختبار التقويمي ١", "الاختبار التقويمي ٢", "الاختبار التقويمي ٣", "الاختبار التشخيصي", "اختبار نافس"]
 SEMS = ["الفصل الدراسي الأول", "الفصل الدراسي الثاني"]
 LETTER = {"A": "A", "B": "B", "C": "C", "D": "D", "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D"}
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
 KCOLS = ["رقم السؤال", "الإجابة", "الدرجة", "المهارة"]
-NONE = "— اختر الاسم —"
+ABSENT_OPT = "— غائبة / غير موجودة بالكشف —"
 ss = st.session_state
 
 
-# ---------- أدوات ----------
-def letters(v):
+def letters(v) -> str:
     s = str(v or "").strip().upper()
     return "".join(sorted({LETTER[c] for c in s if c in LETTER}))
 
@@ -53,7 +65,7 @@ def to_num(v, default=None):
         return default
 
 
-def save_upload(up):
+def save_upload(up) -> str:
     d = tempfile.mkdtemp()
     p = os.path.join(d, re.sub(r"[^\w.\-]", "_", up.name) or "file")
     with open(p, "wb") as f:
@@ -61,7 +73,7 @@ def save_upload(up):
     return p
 
 
-def fingerprint(ups):
+def fingerprint(ups) -> str:
     ups = ups if isinstance(ups, list) else [ups]
     h = hashlib.md5()
     for u in ups:
@@ -70,40 +82,106 @@ def fingerprint(ups):
     return h.hexdigest()
 
 
-def pdf_pages(path):
+def pdf_pages(path: str) -> List[str]:
     import pypdfium2 as pdfium
+
     pdf = pdfium.PdfDocument(path)
     d = tempfile.mkdtemp()
     out = []
     for i in range(len(pdf)):
         p = os.path.join(d, f"page{i + 1}.png")
-        pdf[i].render(scale=200 / 72).to_pil().save(p)
+        pdf[i].render(scale=220 / 72).to_pil().save(p)
         out.append(p)
     return out
 
 
-def key_list(df):
+def normalize_ar(text: str) -> str:
+    if not text:
+        return ""
+    t = re.sub(r"[\u064B-\u065F\u0670]", "", str(text).strip())
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ئ", "ي"), ("ؤ", "و"), ("ة", "ه")):
+        t = t.replace(a, b)
+    t = re.sub(r"[^\w\s\u0600-\u06FF]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def fuzzy_match_name(raw_name: str, roster: List[str], min_ratio: float = 0.60) -> Optional[str]:
+    norm_raw = normalize_ar(raw_name)
+    if not norm_raw or not roster:
+        return None
+    best_name: Optional[str] = None
+    best_score = 0.0
+    raw_tokens = set(norm_raw.split())
+    for cand in roster:
+        norm_cand = normalize_ar(cand)
+        if not norm_cand:
+            continue
+        if norm_raw == norm_cand:
+            return cand
+        ratio = SequenceMatcher(None, norm_raw, norm_cand).ratio()
+        cand_tokens = set(norm_cand.split())
+        overlap = len(raw_tokens & cand_tokens) / max(len(raw_tokens), 1)
+        score = 0.65 * ratio + 0.35 * overlap
+        if score > best_score:
+            best_score = score
+            best_name = cand
+    return best_name if best_score >= min_ratio else None
+
+
+def ocr_name_from_strip(strip_arr) -> str:
+    try:
+        import pytesseract
+
+        if strip_arr is None:
+            return ""
+        im = Image.fromarray(strip_arr).convert("L")
+        w, h = im.size
+        im = im.resize((int(w * 1.8), int(h * 1.8)), Image.LANCZOS)
+        txt = pytesseract.image_to_string(im, lang="ara", config="--psm 6")
+        for line in txt.splitlines():
+            cleaned = N.clean_line(line)
+            if N.looks_like_name(cleaned):
+                return cleaned
+    except Exception:
+        pass
+    return ""
+
+
+def key_list(df: pd.DataFrame) -> List[Dict[str, object]]:
     key = []
     for _, r in df.iterrows():
         q = str(r.get("رقم السؤال", "") or "").translate(DIGITS).strip()
         if not q or q.lower() in ("nan", "none"):
             continue
-        raw = str(r.get("الإجابة", "") or "")
+        raw = str(r.get("الإجابة", "") or "").strip()
         essay = "مقال" in raw
         skill = str(r.get("المهارة", "") or "").strip()
-        key.append(dict(q=q, answer="" if essay else letters(raw)[:1], essay=essay,
-                        marks=to_num(r.get("الدرجة"), 1) or 1,
-                        skill="" if skill.lower() in ("nan", "none") else skill))
+        key.append(
+            dict(
+                q=q,
+                answer="" if essay else letters(raw)[:1],
+                essay=essay,
+                marks=to_num(r.get("الدرجة"), 1) or 1,
+                skill="" if skill.lower() in ("nan", "none") else skill,
+            )
+        )
     return key
 
 
-def ar_list(xs):
+def ar_list(xs) -> str:
     return "، ".join(R.ar(x) for x in xs)
 
 
-# ---------- الواجهة ----------
 st.title("محلل الاختبار – مدارس سهما")
-st.caption("ارفع كشف الأسماء ونموذج الإجابة وملف PDF لأوراق الاختبار، وراجع النتائج قبل الاعتماد، ثم حمّل تقرير التحليل.")
+st.caption("ارفع كشف الأسماء ونموذج الإجابة وملف PDF لأوراق الاختبار، وسيتم ربط الأسماء وتصحيح الأوراق غير المصححة تلقائيًا.")
+
+st.markdown(
+    "<div class='rule-box'>"
+    "• إذا كان اسم الطالبة <b>غير موجود في كشف الأسماء</b> تُعدّ <b>غائبة</b> تلقائيًا.<br>"
+    "• إذا كان الاسم <b>موجودًا في الكشف والورقة غير مصححة</b>، يتم <b>تصحيحها تلقائيًا</b> من مفتاح الإجابة النموذجي."
+    "</div>",
+    unsafe_allow_html=True,
+)
 
 st.subheader("١. بيانات الاختبار")
 c = st.columns(4)
@@ -116,240 +194,247 @@ subject = c[0].selectbox("المادة", SUBJECTS)
 subj_other = c[1].text_input("اسم المادة", disabled=subject != "أخرى")
 ttype = c[2].selectbox("نوع الاختبار", TTYPES)
 
-# ---------- كشف الأسماء ----------
 st.subheader("٢. كشف الأسماء")
-up = st.file_uploader("ملف كشف الأسماء (Excel أو Word أو PDF أو صورة)",
-                      type=["xlsx", "xls", "csv", "docx", "pdf", "png", "jpg", "jpeg", "txt"], key="names_up")
-if up and ss.get("names_fp") != fingerprint(up):
+up_names = st.file_uploader(
+    "ملف كشف الأسماء (Excel أو Word أو PDF أو صورة)",
+    type=["xlsx", "xls", "csv", "docx", "pdf", "png", "jpg", "jpeg", "txt"],
+    key="names_up",
+)
+if up_names and ss.get("names_fp") != fingerprint(up_names):
     with st.spinner("قراءة كشف الأسماء…"):
         try:
-            got = N.parse_names_file(save_upload(up))
+            got = N.parse_names_file(save_upload(up_names))
         except Exception:
             got = []
-    ss.names_fp = fingerprint(up)
+    ss.names_fp = fingerprint(up_names)
     ss.names_df = pd.DataFrame({"الاسم": got})
     ss.names_ver = ss.get("names_ver", 0) + 1
     if got:
-        st.success(f"عدد الأسماء المقروءة: {R.ar(len(got))}. راجعها مع الكشف الورقي.")
+        st.success(f"عدد الأسماء المقروءة: {R.ar(len(got))}.")
     else:
-        st.error("لم تُقرأ أسماء من الملف. اكتبها في الجدول، أو ارفع الكشف بصيغة Excel أو Word.")
+        st.warning("لم تُقرأ أسماء من الملف؛ يمكنك إضافتها يدويًا في الجدول.")
+
 if "names_df" not in ss:
     ss.names_df = pd.DataFrame({"الاسم": pd.Series([], dtype=str)})
-st.caption("يمكن تعديل أي اسم أو إضافته أو حذفه. إن كان اسم غير واضح فاكتب بجانبه ؟ حتى يُوضَّح، ولن يصدر التقرير قبل توضيحه.")
-names_ed = st.data_editor(ss.names_df, num_rows="dynamic", width="stretch",
-                          key=f"names_ed_{ss.get('names_ver', 0)}",
-                          column_config={"الاسم": st.column_config.TextColumn("الاسم", width="large")})
+
+names_ed = st.data_editor(
+    ss.names_df,
+    num_rows="dynamic",
+    width="stretch",
+    key=f"names_ed_{ss.get('names_ver', 0)}",
+    column_config={"الاسم": st.column_config.TextColumn("الاسم", width="large")},
+)
 names = [str(x).strip() for x in names_ed["الاسم"].tolist() if str(x).strip() and str(x) != "None"]
 
-# ---------- نموذج الإجابة ----------
 st.subheader("٣. نموذج الإجابة")
-up = st.file_uploader("ملف نموذج الإجابة (Word أو PDF أو صورة): يُقرأ منه رقم السؤال والإجابة والمهارة",
-                      type=["docx", "pdf", "png", "jpg", "jpeg"], key="key_up")
-if up and ss.get("key_fp") != fingerprint(up):
+up_key = st.file_uploader(
+    "ملف نموذج الإجابة (Word أو PDF أو صورة): يُقرأ منه رقم السؤال والإجابة والمهارة",
+    type=["docx", "pdf", "png", "jpg", "jpeg"],
+    key="key_up",
+)
+if up_key and ss.get("key_fp") != fingerprint(up_key):
     with st.spinner("قراءة نموذج الإجابة…"):
         try:
-            key = keyparse.parse_any(save_upload(up))
+            parsed_key = keyparse.parse_any(save_upload(up_key))
         except Exception:
-            key = []
-    ss.key_fp = fingerprint(up)
+            parsed_key = []
+    ss.key_fp = fingerprint(up_key)
     ss.key_ver = ss.get("key_ver", 0) + 1
-    if key:
-        ss.key_df = pd.DataFrame([[k["q"], k["answer"], k["marks"], k["skill"]] for k in key], columns=KCOLS)
-        miss = [k["q"] for k in key if not k["answer"]]
-        st.success(f"عدد الأسئلة المقروءة: {R.ar(len(key))}. راجع الإجابات والمهارات في الجدول."
-                   + (" لم تُقرأ إجابة السؤال: " + ar_list(miss) + "." if miss else ""))
+    if parsed_key:
+        ss.key_df = pd.DataFrame(
+            [[k["q"], k["answer"], k["marks"], k["skill"]] for k in parsed_key],
+            columns=KCOLS,
+        )
+        st.success(f"عدد الأسئلة المقروءة: {R.ar(len(parsed_key))}.")
     else:
-        st.error("لم يُعثر على جدول نموذج الإجابة في الملف. اكتب النموذج في الجدول.")
-with st.expander("أو اقرأ الإجابات الصحيحة من ورقة تظليل مظللة بالإجابات"):
-    up2 = st.file_uploader("ورقة التظليل النموذجية (PDF أو صورة)", type=["pdf", "png", "jpg", "jpeg"], key="keysheet_up")
-    if up2 and ss.get("keysheet_fp") != fingerprint(up2):
-        ss.keysheet_fp = fingerprint(up2)
-        p = save_upload(up2)
-        p = pdf_pages(p)[0] if p.lower().endswith(".pdf") else p
-        res = omr.read_sheet(omr.load_image(p))
-        if res["ok"]:
-            ans = res["answers"]
-            last = max((i for i, a in enumerate(ans) if a["choice"]), default=-1)
-            base = ss.get("key_df")
-            rows = base.values.tolist() if base is not None and len(base) else []
-            while len(rows) < last + 1:
-                rows.append([str(len(rows) + 1), "", 1, ""])
-            for j in range(last + 1):
-                rows[j][1] = ans[j]["choice"] if ans[j]["state"] == "ok" else ""
-            ss.key_df = pd.DataFrame(rows, columns=KCOLS)
-            ss.key_ver = ss.get("key_ver", 0) + 1
-            st.success(f"عدد الإجابات المقروءة: {R.ar(last + 1)}. اكتب المهارة لكل سؤال.")
-        else:
-            st.error(res["error"])
+        st.warning("لم يُعثر على جدول كامل في الملف؛ يمكنك إدخال أو تعديل نموذج الإجابة في الجدول.")
+
 if "key_df" not in ss:
     ss.key_df = pd.DataFrame([[str(i), "", 1, ""] for i in range(1, 11)], columns=KCOLS)
-st.caption("الإجابة حرف A أو B أو C أو D، أو كلمة «مقالي» للسؤال المقالي. المهارة مهارة حقيقية لا اسم درس.")
-key_ed = st.data_editor(ss.key_df, num_rows="dynamic", width="stretch", key=f"key_ed_{ss.get('key_ver', 0)}",
-                        column_config={"المهارة": st.column_config.TextColumn(width="large")})
+
+st.caption("الإجابة حرف A أو B أو C أو D، أو كلمة «مقالي». المهارة يمكن أن تكون بالعربية أو الإنجليزية.")
+key_ed = st.data_editor(
+    ss.key_df,
+    num_rows="dynamic",
+    width="stretch",
+    key=f"key_ed_{ss.get('key_ver', 0)}",
+    column_config={"المهارة": st.column_config.TextColumn(width="large")},
+)
 key = key_list(key_ed)
 
-# ---------- أوراق الطلاب ----------
-st.subheader("٤. أوراق الاختبار المصححة")
+st.subheader("٤. أوراق الاختبار")
 c = st.columns([3, 1])
-papers_up = c[0].file_uploader("ملف PDF واحد فيه كل الأوراق بنفس ترتيب كشف الأسماء (أو صور)",
-                               type=["pdf", "png", "jpg", "jpeg"], accept_multiple_files=True, key="papers_up")
+papers_up = c[0].file_uploader(
+    "ملف PDF لأوراق الاختبار (أو صور)",
+    type=["pdf", "png", "jpg", "jpeg"],
+    accept_multiple_files=True,
+    key="papers_up",
+)
 ppp = c[1].number_input("عدد صفحات الورقة الواحدة", min_value=1, max_value=6, value=1)
 
-if st.button("قراءة الأوراق", type="primary", disabled=not papers_up):
+if st.button("قراءة وتصحيح الأوراق تلقائيًا", type="primary", disabled=not papers_up):
     if not key:
         st.error("أكمل نموذج الإجابة أولًا.")
     else:
-        pages = []
-        with st.spinner("تجهيز الملف…"):
+        pages: List[str] = []
+        with st.spinner("تجهيز صفحات الاختبار…"):
             for u in papers_up:
                 p = save_upload(u)
                 pages += pdf_pages(p) if p.lower().endswith(".pdf") else [p]
-        sheets = pages[::int(ppp)]
+
+        sheets = pages[:: int(ppp)]
         mcq = [k for k in key if not k["essay"]]
-        bar = st.progress(0.0, text="قراءة الأوراق…")
+        bar = st.progress(0.0, text="قراءة وتصحيح الأوراق…")
         rows, strips = [], []
+
         for i, path in enumerate(sheets):
-            bar.progress((i + 1) / len(sheets), text=f"قراءة الورقة {i + 1} من {len(sheets)}")
+            bar.progress((i + 1) / len(sheets), text=f"معالجة الورقة {i + 1} من {len(sheets)}")
             cells = {k["q"]: "" for k in key}
-            notes = []
+            notes: List[str] = []
+            strip_img = None
+
             try:
                 res = omr.read_sheet(omr.load_image(path))
             except Exception:
-                res = {"ok": False, "error": "تعذّر فتح الصفحة."}
-            if res["ok"]:
-                ans = res["answers"]
-                blank, multi, unsure = [], [], []
+                res = {"ok": False}
+
+            if res.get("ok"):
+                ans = res.get("answers", [])
                 for j, k in enumerate(mcq):
                     if j < len(ans):
                         cells[k["q"]] = ans[j]["choice"]
-                        {"blank": blank, "multi": multi, "unsure": unsure}.get(ans[j]["state"], []).append(k["q"])
-                if blank:
-                    notes.append("بلا تظليل: " + ar_list(blank))
-                if multi:
-                    notes.append("تظليل مزدوج: " + ar_list(multi))
-                if unsure:
-                    notes.append("تظليل غير واضح: " + ar_list(unsure))
-                strips.append(res["name_strip"])
+                strip_img = res.get("name_strip")
             else:
-                notes.append(res["error"] + " أدخل الإجابات يدويًا.")
-                from PIL import Image
                 im = Image.open(path).convert("RGB")
-                strips.append(im.crop((0, 0, im.width, int(im.height * 0.3))))
-            rows.append({"الورقة": i + 1, "الاسم": names[i] if i < len(names) else NONE,
-                         **{f"س{k['q']}": cells[k["q"]] for k in key}, "ملاحظات": "؛ ".join(notes)})
+                strip_img = im.crop((0, 0, im.width, int(im.height * 0.25)))
+                notes.append("ورقة غير مصححة آليًا؛ يُصحّح المتاح أو تُدخل الإجابات.")
+
+            detected_raw_name = ocr_name_from_strip(strip_img)
+            matched = fuzzy_match_name(detected_raw_name, names)
+            if matched is None and i < len(names):
+                matched = names[i]
+                notes.append("تم الربط حسب ترتيب الكشف.")
+            elif matched is None:
+                notes.append("الاسم غير موجود في الكشف؛ تُعد غائبة.")
+
+            strips.append(strip_img)
+            rows.append(
+                {
+                    "الورقة": i + 1,
+                    "الاسم": matched if matched else ABSENT_OPT,
+                    **{f"س{k['q']}": cells[k["q"]] for k in key},
+                    "ملاحظات": "؛ ".join(notes) if notes else "مصححة تلقائيًا من مفتاح الإجابة",
+                }
+            )
+
         bar.empty()
         ss.review_df = pd.DataFrame(rows)
         ss.strips = strips
         ss.review_ver = ss.get("review_ver", 0) + 1
         ss.pop("out", None)
-        msg = f"عدد الأوراق المقروءة: {R.ar(len(sheets))}."
-        if len(sheets) != len(names):
-            msg += f" عدد الأوراق لا يساوي عدد الأسماء ({R.ar(len(names))})، ومن لا ورقة له يُعدّ غائبًا."
-        st.success(msg)
 
-# ---------- المراجعة ----------
 if "review_df" in ss:
-    st.subheader("٥. المراجعة قبل الاعتماد")
-    st.markdown("<div class='note'><b>ملاحظة مهمة قبل التحميل:</b> تُراجَع الأسماء والدرجات المقروءة مع كشف الدرجات الورقي سطرًا سطرًا. "
-                "وأي اسم غير واضح الخط يُوضَّح أولًا، ولا يصدر التقرير قبل توضيحه.</div>", unsafe_allow_html=True)
-    st.write("")
-    with st.expander("خانة الاسم في كل ورقة (للمقارنة بالاسم في الجدول)", expanded=True):
+    st.subheader("٥. مراجعة النتائج والتصحيح التلقائي")
+    with st.expander("معاينة خانات الأسماء في الأوراق", expanded=False):
         cols = st.columns(2)
         for i, im in enumerate(ss.strips):
-            cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", width="stretch")
+            if im is not None:
+                cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", width="stretch")
+
     df = ss.review_df.copy()
     for k in key:
         if f"س{k['q']}" not in df.columns:
             df[f"س{k['q']}"] = ""
-    cfg = {"الورقة": st.column_config.NumberColumn(disabled=True, width="small"),
-           "الاسم": st.column_config.SelectboxColumn(options=[NONE] + names, width="large"),
-           "ملاحظات": st.column_config.TextColumn(disabled=True, width="large")}
-    st.caption("اختر الاسم الصحيح لكل ورقة، وعدّل أي إجابة. أسئلة الاختيار بحرف (A B C D)، والمقالي بالدرجة.")
-    rev = st.data_editor(df, width="stretch", hide_index=True, column_config=cfg,
-                         key=f"rev_{ss.get('review_ver', 0)}")
 
-    # التحقق
-    issues, scores, used = [], {}, {}
-    unclear = [n for n in names if "?" in n or "؟" in n]
-    if not names:
-        issues.append("لا توجد أسماء في الكشف.")
-    if unclear:
-        issues.append("أسماء غير واضحة تحتاج توضيحًا: " + "، ".join(unclear))
-    if len(set(names)) != len(names):
-        issues.append("يوجد اسم مكرر في الكشف.")
-    if any(not k["skill"] for k in key):
-        issues.append("أسئلة بلا مهارة في نموذج الإجابة.")
-    nokey = [k["q"] for k in key if not k["essay"] and not k["answer"]]
-    if nokey:
-        issues.append("أدخل الإجابة الصحيحة في نموذج الإجابة للسؤال: " + ar_list(nokey))
+    cfg = {
+        "الورقة": st.column_config.NumberColumn(disabled=True, width="small"),
+        "الاسم": st.column_config.SelectboxColumn(options=[ABSENT_OPT] + names, width="large"),
+        "ملاحظات": st.column_config.TextColumn(disabled=True, width="large"),
+    }
+    rev = st.data_editor(
+        df,
+        width="stretch",
+        hide_index=True,
+        column_config=cfg,
+        key=f"rev_{ss.get('review_ver', 0)}",
+    )
+
+    scores: Dict[str, Dict[str, float]] = {}
+    student_answers: Dict[str, Dict[str, str]] = {}
+    used_names = set()
+
     for _, r in rev.iterrows():
-        paper = R.ar(int(r["الورقة"]))
-        nm = r["الاسم"]
-        if not nm or nm == NONE or nm not in names:
-            issues.append(f"الورقة {paper}: اختر اسم صاحبها.")
+        nm = str(r.get("الاسم") or "").strip()
+        if not nm or nm == ABSENT_OPT or nm not in names or nm in used_names:
             continue
-        if nm in used:
-            issues.append(f"الورقتان {used[nm]} و{paper} مربوطتان بالاسم نفسه: {nm}.")
-            continue
-        used[nm] = paper
-        sc, empty = {}, 0
+        used_names.add(nm)
+        sc: Dict[str, float] = {}
+        ans_map: Dict[str, str] = {}
         for k in key:
             v = r.get(f"س{k['q']}", "")
-            v = "" if v is None or str(v).lower() in ("nan", "none") else v
+            v_str = "" if v is None or str(v).lower() in ("nan", "none") else str(v).strip()
+            ans_map[k["q"]] = v_str
             if k["essay"]:
-                x = to_num(v)
-                if x is None:
-                    issues.append(f"الورقة {paper}: أدخل درجة السؤال المقالي {R.ar(k['q'])}.")
-                    x = 0
-                sc[k["q"]] = min(max(x, 0), k["marks"])
+                x = to_num(v_str, 0.0) or 0.0
+                sc[k["q"]] = min(max(x, 0.0), k["marks"])
             else:
-                # تظليل مزدوج دون شطب: يُحتسب صحيحًا إن كان أحدهما الصحيح
-                sc[k["q"]] = k["marks"] if k["answer"] and k["answer"] in letters(v) else 0
-                empty += letters(v) == ""
-        n_mcq = sum(1 for k in key if not k["essay"])
-        if n_mcq and empty == n_mcq:
-            issues.append(f"الورقة {paper}: لا توجد إجابات مقروءة؛ أدخلها يدويًا.")
+                sc[k["q"]] = k["marks"] if k["answer"] and k["answer"] in letters(v_str) else 0.0
         scores[nm] = sc
-    warn = [f"الورقة {R.ar(int(r['الورقة']))}: {r['ملاحظات']}" for _, r in rev.iterrows() if str(r.get("ملاحظات") or "").strip()]
-    if warn:
-        with st.expander(f"تنبيهات القراءة ({R.ar(len(warn))}) – راجعها مع الأوراق"):
-            for x in warn:
-                st.write("- " + x)
+        student_answers[nm] = ans_map
 
-    # ---------- الاعتماد والتقرير ----------
+    stt = R.compute(names, key, scores, student_answers)
+    absent_students = stt["absent_names"]
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("إجمالي الكشف", R.ar(len(names)))
+    c2.metric("الحاضرات (المصححات)", R.ar(len(stt["T"])))
+    c3.metric("الغائبات تلقائيًا", R.ar(len(absent_students)))
+
     st.subheader("٦. الاعتماد وإصدار التقرير")
-    meta = dict(gender="F" if gender == "بنات" else "M", stage=stage, grade=grade,
-                subject=(subj_other.strip() or "المادة") if subject == "أخرى" else subject, ttype=ttype, sem=sem)
-    st_ok = bool(scores) and bool(key)
-    sugg = "\n".join(R.suggest_actions(R.compute(names, key, scores), meta["gender"])) if st_ok else ""
-    acts = st.text_area("الإجراءات المقترحة (إجراء في كل سطر، ويمكن تعديلها)", value=sugg, height=160,
-                        key=f"acts_{hashlib.md5(sugg.encode()).hexdigest()}")
-    if issues:
-        st.markdown("**لا يصدر التقرير قبل معالجة ما يلي:**")
-        for x in issues:
-            st.markdown(f"- :red[{x}]")
-    reviewed = st.checkbox("راجعتُ الأسماء والدرجات مع كشف الدرجات، وكل الأسماء واضحة.")
-    if st.button("اعتماد وإصدار التقرير", type="primary", disabled=bool(issues) or not reviewed):
+    meta = dict(
+        gender="F" if gender == "بنات" else "M",
+        stage=stage,
+        grade=grade,
+        subject=(subj_other.strip() or "المادة") if subject == "أخرى" else subject,
+        ttype=ttype,
+        sem=sem,
+    )
+
+    sugg_list = R.suggest_actions(stt, meta["gender"]) if (names and key) else []
+    acts = st.text_area("الإجراءات المقترحة (إجراء في كل سطر، ويمكن تعديلها)", value="\n".join(sugg_list), height=150)
+
+    if st.button("اعتماد وإصدار التقرير", type="primary", disabled=not (names and key)):
         with st.spinner("إصدار التقرير…"):
-            stt = R.compute(names, key, scores)
-            al = [a.strip() for a in acts.splitlines() if a.strip()] or R.suggest_actions(stt, meta["gender"])
-            pdf = R.build_pdf(meta, stt, al)
-            pages = R.pdf_to_pngs(pdf, 2.0)
-            ss.out = dict(pdf=pdf, docx=R.build_docx(pages), png=R.build_png(pages),
-                          prev=[p.resize((p.width // 2, p.height // 2)) for p in pages],
-                          base=f"تحليل_{meta['ttype']}_{meta['subject']}_{grade}_{stage}".replace(" ", "_"))
+            al = [a.strip() for a in acts.splitlines() if a.strip()] or sugg_list
+            pdf_bytes = R.build_pdf(meta, stt, al)
+            png_pages = R.pdf_to_pngs(pdf_bytes, 2.0)
+            ss.out = dict(
+                pdf=pdf_bytes,
+                docx=R.build_docx(png_pages),
+                png=R.build_png(png_pages),
+                prev=[p.resize((p.width // 2, p.height // 2)) for p in png_pages],
+                base=f"تحليل_{meta['ttype']}_{meta['subject']}_{grade}_{stage}".replace(" ", "_"),
+            )
+
     if "out" in ss:
         o = ss.out
-        st.success("صدر التقرير.")
+        st.success("تم إصدار التقرير بنجاح.")
         c = st.columns(3)
         c[0].download_button("تحميل PDF", o["pdf"], o["base"] + ".pdf", "application/pdf", width="stretch")
-        c[1].download_button("تحميل Word", o["docx"], o["base"] + ".docx",
-                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document", width="stretch")
+        c[1].download_button(
+            "تحميل Word",
+            o["docx"],
+            o["base"] + ".docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            width="stretch",
+        )
         c[2].download_button("تحميل صورة", o["png"], o["base"] + ".png", "image/png", width="stretch")
         c = st.columns(2)
         for i, im in enumerate(o["prev"]):
             c[i % 2].image(im, caption=f"الصفحة {R.ar(i + 1)}", width="stretch")
 
-st.markdown("<div class='foot'>جميع الحقوق محفوظة © مدارس سهما الأهلية – الإشراف الأكاديمي والجودة ١٤٤٨هـ<br>"
-            "يُستخدم هذا التطبيق لأغراض تعليمية داخل المدرسة، وتُعالَج الصور لإصدار التقرير فقط ولا يحفظها التطبيق.</div>",
-            unsafe_allow_html=True)
+st.markdown(
+    "<div class='foot'>جميع الحقوق محفوظة © مدارس سهما الأهلية – الإشراف الأكاديمي والجودة ١٤٤٨هـ<br>"
+    "يُستخدم هذا التطبيق لأغراض تعليمية داخل المدرسة، وتُعالَج الصور لإصدار التقرير فقط ولا يحفظها التطبيق.</div>",
+    unsafe_allow_html=True,
+)

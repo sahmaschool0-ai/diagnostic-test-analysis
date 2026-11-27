@@ -6,19 +6,31 @@ import os
 import re
 import tempfile
 
-import gradio as gr
 import pandas as pd
+import streamlit as st
 
 import keyparse
 import omr
 import report as R
 
-GRADES = {"ابتدائي": ["أول", "ثاني", "ثالث", "رابع", "خامس", "سادس"],
-          "متوسط": ["أول", "ثاني", "ثالث"], "ثانوي": ["أول", "ثاني", "ثالث"]}
+GRADES = {
+    "ابتدائي": ["أول", "ثاني", "ثالث", "رابع", "خامس", "سادس"],
+    "متوسط": ["أول", "ثاني", "ثالث"],
+    "ثانوي": ["أول", "ثاني", "ثالث"],
+}
 SUBJECTS = ["لغتي", "رياضيات", "علوم", "اللغة الإنجليزية", "فيزياء", "كيمياء", "أحياء", "أخرى"]
-TTYPES = ["الاختبار التقويمي ١", "الاختبار التقويمي ٢", "الاختبار التقويمي ٣", "الاختبار التشخيصي", "اختبار نافس"]
+TTYPES = [
+    "الاختبار التقويمي ١",
+    "الاختبار التقويمي ٢",
+    "الاختبار التقويمي ٣",
+    "الاختبار التشخيصي",
+    "اختبار نافس",
+]
 SEMS = ["الفصل الدراسي الأول", "الفصل الدراسي الثاني"]
-LETTER = {"A": "A", "B": "B", "C": "C", "D": "D", "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D"}
+LETTER = {
+    "A": "A", "B": "B", "C": "C", "D": "D",
+    "أ": "A", "ا": "A", "ب": "B", "ج": "C", "د": "D",
+}
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
 KEY_COLS = ["رقم السؤال", "الإجابة (A-D أو مقالي)", "الدرجة", "المهارة"]
 
@@ -57,8 +69,15 @@ def parse_key(df):
         essay = "مقال" in raw
         marks = to_num(vals[2], 1) or 1
         skill = str(vals[3] or "").strip()
-        key.append(dict(q=q, answer="" if essay else letters(raw)[:1], essay=essay, marks=marks,
-                        skill="" if skill.lower() == "nan" else skill))
+        key.append(
+            dict(
+                q=q,
+                answer="" if essay else letters(raw)[:1],
+                essay=essay,
+                marks=marks,
+                skill="" if skill.lower() == "nan" else skill,
+            )
+        )
     return key
 
 
@@ -70,6 +89,7 @@ def default_key(n):
 def pdf_pages(path):
     """صفحات ملف PDF كصور مؤقتة."""
     import pypdfium2 as pdfium
+
     pdf = pdfium.PdfDocument(path)
     out = []
     d = tempfile.mkdtemp()
@@ -80,10 +100,31 @@ def pdf_pages(path):
     return out
 
 
+def save_uploaded_files(uploaded_files):
+    """حفظ ملفات Streamlit المرفوعة مؤقتاً وإرجاع مساراتها."""
+    saved = []
+    if not uploaded_files:
+        return saved
+    if not isinstance(uploaded_files, list):
+        uploaded_files = [uploaded_files]
+    d = tempfile.mkdtemp()
+    for idx, uf in enumerate(uploaded_files):
+        if uf is None:
+            continue
+        if isinstance(uf, str):
+            saved.append(uf)
+            continue
+        safe_name = os.path.basename(uf.name) or f"file_{idx}"
+        p = os.path.join(d, f"{idx}_{safe_name}")
+        with open(p, "wb") as fh:
+            fh.write(uf.getbuffer())
+        saved.append(p)
+    return saved
+
+
 def to_pages(files):
     paths = []
-    for f in files or []:
-        path = f if isinstance(f, str) else f.name
+    for path in save_uploaded_files(files):
         paths.extend(pdf_pages(path) if path.lower().endswith(".pdf") else [path])
     return paths
 
@@ -92,17 +133,18 @@ def ar_list(xs):
     return "، ".join(R.ar(x) for x in xs)
 
 
-def read_key_file(file):
+def read_key_file(uploaded_file, current_df):
     """قراءة نموذج الإجابة الموحد (Word أو PDF أو صورة): رقم السؤال والإجابة والمهارة."""
-    if not file:
-        return gr.update(), "ارفع ملف نموذج الإجابة أولًا."
-    path = file if isinstance(file, str) else file.name
+    paths = save_uploaded_files(uploaded_file)
+    if not paths:
+        return current_df, "ارفع ملف نموذج الإجابة أولًا."
+    path = paths[0]
     try:
         key = keyparse.parse_any(path)
     except Exception:
         key = []
     if not key:
-        return gr.update(), "لم يُعثر على جدول نموذج الإجابة في الملف. تأكد أن الجدول ظاهر كاملًا، أو اكتب النموذج في الجدول."
+        return current_df, "لم يُعثر على جدول نموذج الإجابة في الملف. تأكد أن الجدول ظاهر كاملًا، أو اكتب النموذج في الجدول."
     rows = [[k["q"], k["answer"], k["marks"], k["skill"]] for k in key]
     miss = [k["q"] for k in key if not k["answer"]]
     msg = f"عدد الأسئلة المقروءة من نموذج الإجابة: {R.ar(len(key))}. راجع الإجابات والمهارات في الجدول قبل المتابعة."
@@ -113,21 +155,21 @@ def read_key_file(file):
     return pd.DataFrame(rows, columns=KEY_COLS), msg
 
 
-def read_key_image(file, key_df):
+def read_key_image(uploaded_file, key_df):
     """قراءة الإجابات الصحيحة من ورقة إجابة مظللة بالإجابات الصحيحة (ورقة المعلم)."""
-    if not file:
-        return gr.update(), "ارفع صورة ورقة الإجابة النموذجية أولًا."
-    path = to_pages([file])[0]
+    paths = save_uploaded_files(uploaded_file)
+    if not paths:
+        return key_df, "ارفع صورة ورقة الإجابة النموذجية أولًا."
+    path = to_pages([paths[0]])[0]
     try:
         res = omr.read_sheet(omr.load_image(path))
     except Exception:
         res = {"ok": False, "error": "تعذّر فتح الصورة."}
     if not res["ok"]:
-        return gr.update(), res["error"] + " أعد التصوير، أو اكتب الإجابات في الجدول."
+        return key_df, res["error"] + " أعد التصوير، أو اكتب الإجابات في الجدول."
     df = pd.DataFrame(key_df) if key_df is not None else default_key(0)
     df = df.reindex(columns=KEY_COLS)
     ans = res["answers"]
-    # آخر صف مظلل يحدد عدد أسئلة الاختيار
     last = max((i for i, a in enumerate(ans) if a["choice"]), default=-1)
     rows = [r for r in df.values.tolist() if str(r[0]).strip() and str(r[0]).lower() != "nan"]
     mcq_idx = [i for i, r in enumerate(rows) if "مقال" not in str(r[1] or "")]
@@ -147,25 +189,28 @@ def read_key_image(file, key_df):
 
 
 # ---------- الخطوة ١: قراءة الأوراق ----------
-def read_papers(files, ppp, names_text, key_df, progress=gr.Progress()):
+def read_papers(uploaded_files, ppp, names_text, key_df, progress_bar=None, status_text=None):
     names = parse_names(names_text)
     key = parse_key(key_df)
-    if not files:
-        return gr.update(), [], "ارفع ملف PDF للأوراق المصححة أولًا."
+    if not uploaded_files:
+        return pd.DataFrame(), [], "ارفع ملف PDF للأوراق المصححة أولًا."
     try:
-        pages = to_pages(files)
+        pages = to_pages(uploaded_files)
     except Exception:
-        return gr.update(), [], "تعذّر فتح الملف. تأكد أنه ملف PDF أو صور."
+        return pd.DataFrame(), [], "تعذّر فتح الملف. تأكد أنه ملف PDF أو صور."
     ppp = max(1, int(to_num(ppp, 1) or 1))
-    files = pages[::ppp]  # جدول التظليل في الصفحة الأولى من كل ورقة
+    paper_pages = pages[::ppp]
     if not key:
-        return gr.update(), [], "أكمل نموذج الإجابة أولًا."
+        return pd.DataFrame(), [], "أكمل نموذج الإجابة أولًا."
     mcq = [k for k in key if not k["essay"]]
     cols = ["الورقة", "رقم الطالب في الكشف", "الاسم"] + [f"س{k['q']}" for k in key] + ["ملاحظات"]
     rows, gallery = [], []
-    for i, f in enumerate(files):
-        progress((i + 1) / len(files), desc=f"قراءة الورقة {i + 1} من {len(files)}")
-        path = f if isinstance(f, str) else f.name
+    total = len(paper_pages)
+    for i, path in enumerate(paper_pages):
+        if progress_bar is not None:
+            progress_bar.progress((i + 1) / max(1, total))
+        if status_text is not None:
+            status_text.caption(f"قراءة الورقة {i + 1} من {total}")
         num = i + 1 if i < len(names) else ""
         name = names[i] if i < len(names) else ""
         cells = {k["q"]: "" for k in key}
@@ -177,6 +222,7 @@ def read_papers(files, ppp, names_text, key_df, progress=gr.Progress()):
         if not res["ok"]:
             notes.append(res["error"] + " أدخل الإجابات يدويًا أو أعد التصوير.")
             from PIL import Image, ImageOps
+
             try:
                 im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
                 im.thumbnail((900, 900))
@@ -208,16 +254,20 @@ def read_papers(files, ppp, names_text, key_df, progress=gr.Progress()):
             gallery.append((res["name_strip"], f"الورقة {R.ar(i + 1)}: {name or 'حدّد الاسم'}"))
         rows.append([i + 1, num, name] + [cells[k["q"]] for k in key] + ["؛ ".join(notes)])
     df = pd.DataFrame(rows, columns=cols)
-    msg = (f"عدد الأوراق المقروءة: {R.ar(len(files))}. راجع الجدول: كل ورقة رُبطت بالاسم الذي في نفس ترتيبها في الكشف. "
-           "قارن صورة الاسم بالاسم في الجدول، وصحّح «رقم الطالب في الكشف» إن اختلف.")
-    if len(files) != len(names):
-        msg += f" عدد الأوراق ({R.ar(len(files))}) لا يساوي عدد الأسماء ({R.ar(len(names))})، ومن لا ورقة له يُعدّ غائبًا."
+    msg = (
+        f"عدد الأوراق المقروءة: {R.ar(len(paper_pages))}. راجع الجدول: كل ورقة رُبطت بالاسم الذي في نفس ترتيبها في الكشف. "
+        "قارن صورة الاسم بالاسم في الجدول، وصحّح «رقم الطالب في الكشف» إن اختلف."
+    )
+    if len(paper_pages) != len(names):
+        msg += f" عدد الأوراق ({R.ar(len(paper_pages))}) لا يساوي عدد الأسماء ({R.ar(len(names))})، ومن لا ورقة له يُعدّ غائبًا."
     return df, gallery, msg
 
 
 # ---------- الخطوة ٢: التقرير ----------
-def make_report(gender, stage, grade, subject, subj_other, ttype, sem,
-                names_text, key_df, review_df, actions_text, reviewed):
+def make_report(
+    gender, stage, grade, subject, subj_other, ttype, sem,
+    names_text, key_df, review_df, actions_text, reviewed,
+):
     issues = []
     names = parse_names(names_text)
     key = parse_key(key_df)
@@ -256,7 +306,6 @@ def make_report(gender, stage, grade, subject, subj_other, ttype, sem,
                 v = row.get(f"س{k['q']}", "")
                 v = "" if v is None or str(v).lower() == "nan" else v
                 if not k["essay"]:
-                    # تظليل مزدوج دون شطب: يُحتسب صحيحًا إن كان أحدهما الصحيح
                     sc[k["q"]] = k["marks"] if k["answer"] in letters(v) else 0
                     empty += letters(v) == ""
                 else:
@@ -275,23 +324,28 @@ def make_report(gender, stage, grade, subject, subj_other, ttype, sem,
     if issues:
         return "### لا يصدر التقرير قبل معالجة ما يلي\n" + "\n".join("- " + x for x in issues), None, []
 
-    meta = dict(gender="F" if gender == "بنات" else "M", stage=stage, grade=grade,
-                subject=(subj_other.strip() or "المادة") if subject == "أخرى" else subject,
-                ttype=ttype, sem=sem)
+    meta = dict(
+        gender="F" if gender == "بنات" else "M",
+        stage=stage,
+        grade=grade,
+        subject=(subj_other.strip() or "المادة") if subject == "أخرى" else subject,
+        ttype=ttype,
+        sem=sem,
+    )
     st = R.compute(names, key, scores)
     acts = [a.strip() for a in (actions_text or "").splitlines() if a.strip()] or R.suggest_actions(st, meta["gender"])
     pdf = R.build_pdf(meta, st, acts)
     pages = R.pdf_to_pngs(pdf, 2.0)
     base = f"تحليل_{meta['ttype']}_{meta['subject']}_{grade}_{stage}".replace(" ", "_")
     out = tempfile.mkdtemp()
-    paths = []
+    artifacts = {}
     for ext, data in (("pdf", pdf), ("docx", R.build_docx(pages)), ("png", R.build_png(pages))):
         p = os.path.join(out, f"{base}.{ext}")
         with open(p, "wb") as fh:
             fh.write(data)
-        paths.append(p)
+        artifacts[ext] = (f"{base}.{ext}", data, p)
     preview = [p.resize((p.width // 2, p.height // 2)) for p in pages]
-    return "✓ صدر التقرير. حمّل الملف المناسب.", paths, preview
+    return "✓ صدر التقرير. حمّل الملف المناسب.", artifacts, preview
 
 
 def suggest(names_text, key_df, review_df, gender):
@@ -305,93 +359,246 @@ def suggest(names_text, key_df, review_df, gender):
             n = to_num(row.get("رقم الطالب في الكشف"))
             if n and n.is_integer() and 1 <= n <= len(names):
                 scores[names[int(n) - 1]] = {
-                    k["q"]: (min(max(to_num(row.get(f"س{k['q']}"), 0) or 0, 0), k["marks"]) if k["essay"]
-                             else (k["marks"] if k["answer"] and k["answer"] in letters(row.get(f"س{k['q']}", "")) else 0))
-                    for k in key}
+                    k["q"]: (
+                        min(max(to_num(row.get(f"س{k['q']}"), 0) or 0, 0), k["marks"])
+                        if k["essay"]
+                        else (k["marks"] if k["answer"] and k["answer"] in letters(row.get(f"س{k['q']}", "")) else 0)
+                    )
+                    for k in key
+                }
     if not key or not scores:
         return ""
     return "\n".join(R.suggest_actions(R.compute(names, key, scores), "F" if gender == "بنات" else "M"))
 
 
-CSS = """
-.gradio-container { direction: rtl; font-family: 'Times New Roman', 'Amiri', serif !important; max-width: 1100px !important; }
-.gradio-container * { font-family: inherit; }
-.note { border-right: 4px solid #b3261e; background: #fbe9e7; padding: 10px 14px; border-radius: 6px; color: #1c2a26; }
-.foot { text-align: center; color: #5d6b66; font-size: 14px; line-height: 1.8; }
-.gradio-container table, .gradio-container .table-wrap { direction: ltr; }
-"""
+st.set_page_config(page_title="محلل الاختبار – مدارس سهما", layout="wide")
 
-with gr.Blocks(title="محلل الاختبار – مدارس سهما", delete_cache=(1800, 1800)) as demo:
-    gr.Markdown("# محلل الاختبار – مدارس سهما\nيقرأ جدول «نموذج التظليل» من صور الأوراق، ويحلل النتائج حسب المهارة والسؤال، ويصدر التقرير من صفحتين.")
+st.markdown(
+    """
+    <style>
+    .stApp { direction: rtl; font-family: 'Times New Roman', 'Amiri', serif; }
+    .note { border-right: 4px solid #b3261e; background: #fbe9e7; padding: 10px 14px; border-radius: 6px; color: #1c2a26; margin-bottom: 12px; }
+    .foot { text-align: center; color: #5d6b66; font-size: 14px; line-height: 1.8; margin-top: 24px; }
+    [data-testid="stDataFrame"] { direction: ltr; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-    with gr.Group():
-        gr.Markdown("### ١. بيانات الاختبار")
-        with gr.Row():
-            gender = gr.Radio(["بنات", "بنين"], value="بنات", label="القسم")
-            stage = gr.Dropdown(list(GRADES), value="ابتدائي", label="المرحلة")
-            grade = gr.Dropdown(GRADES["ابتدائي"], value="أول", label="الصف")
-            sem = gr.Dropdown(SEMS, value=SEMS[0], label="الفصل الدراسي")
-        with gr.Row():
-            subject = gr.Dropdown(SUBJECTS, value="لغتي", label="المادة")
-            subj_other = gr.Textbox(label="اسم المادة (إن اخترت «أخرى»)")
-            ttype = gr.Dropdown(TTYPES, value=TTYPES[0], label="نوع الاختبار")
-        stage.change(lambda s: gr.update(choices=GRADES[s], value=GRADES[s][0]), stage, grade)
+if "key_df" not in st.session_state:
+    st.session_state.key_df = default_key(10)
+if "key_msg" not in st.session_state:
+    st.session_state.key_msg = ""
+if "review_df" not in st.session_state:
+    st.session_state.review_df = pd.DataFrame()
+if "gallery" not in st.session_state:
+    st.session_state.gallery = []
+if "read_msg" not in st.session_state:
+    st.session_state.read_msg = ""
+if "actions_text" not in st.session_state:
+    st.session_state.actions_text = ""
+if "report_status" not in st.session_state:
+    st.session_state.report_status = ""
+if "report_artifacts" not in st.session_state:
+    st.session_state.report_artifacts = None
+if "report_preview" not in st.session_state:
+    st.session_state.report_preview = []
 
-    with gr.Group():
-        gr.Markdown("### ٢. كشف الأسماء ونموذج الإجابة")
-        names_text = gr.Textbox(lines=8, label="أسماء الصف بترتيب الكشف (اسم في كل سطر)",
-                                placeholder="الصق الأسماء هنا")
-        with gr.Row():
-            qcount = gr.Number(value=10, precision=0, label="عدد الأسئلة")
-            mk = gr.Button("إنشاء جدول الأسئلة", size="sm")
-        key_df = gr.Dataframe(value=default_key(10), headers=KEY_COLS, interactive=True, wrap=True,
-                              label="نموذج الإجابة: المهارة مهارة حقيقية لا اسم درس، والأسئلة التي تقيس الشيء نفسه تأخذ اسم المهارة نفسه")
-        mk.click(default_key, qcount, key_df)
-        with gr.Row():
-            key_file = gr.File(file_types=[".docx", ".pdf", "image"],
-                               label="نموذج الإجابة (Word أو PDF أو صورة): يُقرأ منه رقم السؤال والإجابة والمهارة")
-            key_file_btn = gr.Button("قراءة نموذج الإجابة", size="sm")
-        with gr.Row():
-            key_img = gr.File(file_types=[".pdf", "image"], label="أو صورة ورقة إجابة مظللة بالإجابات الصحيحة (للإجابات فقط)")
-            key_btn = gr.Button("قراءة الإجابات من ورقة التظليل", size="sm")
-        key_msg = gr.Markdown()
-        key_file_btn.click(read_key_file, key_file, [key_df, key_msg])
-        key_btn.click(read_key_image, [key_img, key_df], [key_df, key_msg])
+st.title("محلل الاختبار – مدارس سهما")
+st.caption("يقرأ جدول «نموذج التظليل» من صور الأوراق، ويحلل النتائج حسب المهارة والسؤال، ويصدر التقرير من صفحتين.")
 
-    with gr.Group():
-        gr.Markdown("### ٣. الأوراق المصححة")
-        gr.Markdown("ارفع **ملف PDF واحدًا** فيه كل الأوراق **بنفس ترتيب كشف الأسماء** (أو صورًا بالترتيب).")
-        with gr.Row():
-            files = gr.File(file_count="multiple", file_types=[".pdf", "image"], label="ملف PDF للأوراق المصححة")
-            ppp = gr.Number(value=1, precision=0, minimum=1, label="عدد صفحات الورقة الواحدة في الملف")
-        read_btn = gr.Button("قراءة الأوراق", variant="primary")
-        read_msg = gr.Markdown()
+# ١. بيانات الاختبار
+st.subheader("١. بيانات الاختبار")
+c1, c2, c3, c4 = st.columns(4)
+with c1:
+    gender = st.radio("القسم", ["بنات", "بنين"], index=0, horizontal=True)
+with c2:
+    stage = st.selectbox("المرحلة", list(GRADES), index=0)
+with c3:
+    grade = st.selectbox("الصف", GRADES[stage], index=0)
+with c4:
+    sem = st.selectbox("الفصل الدراسي", SEMS, index=0)
 
-    with gr.Group():
-        gr.Markdown("### ٤. المراجعة قبل الإصدار")
-        gr.HTML("<div class='note'><b>ملاحظة مهمة قبل التحميل:</b> تُراجَع الأسماء والدرجات المقروءة مع كشف الدرجات الورقي سطرًا سطرًا. "
-                "وأي اسم غير واضح الخط يُوضَّح أولًا، ولا يصدر التقرير قبل توضيحه.</div>")
-        gallery = gr.Gallery(label="خانة الاسم في كل ورقة", columns=2, height="auto", object_fit="contain")
-        review = gr.Dataframe(interactive=True, wrap=True,
-                              label="الإجابات المقروءة: يمكن تعديل أي خانة. أسئلة الاختيار بحرف (A B C D)، والمقالي بالدرجة")
-        read_btn.click(read_papers, [files, ppp, names_text, key_df], [review, gallery, read_msg])
+c5, c6, c7 = st.columns(3)
+with c5:
+    subject = st.selectbox("المادة", SUBJECTS, index=0)
+with c6:
+    subj_other = st.text_input("اسم المادة (إن اخترت «أخرى»)")
+with c7:
+    ttype = st.selectbox("نوع الاختبار", TTYPES, index=0)
 
-    with gr.Group():
-        gr.Markdown("### ٥. التقرير")
-        with gr.Row():
-            sug = gr.Button("اقتراح الإجراءات", size="sm")
-        actions = gr.Textbox(lines=5, label="الإجراءات المقترحة (إجراء في كل سطر، ويمكن تعديلها؛ إن تُركت فارغة تُقترح تلقائيًا)")
-        sug.click(suggest, [names_text, key_df, review, gender], actions)
-        reviewed = gr.Checkbox(label="راجعتُ الأسماء والدرجات مع كشف الدرجات، وكل الأسماء واضحة.")
-        go = gr.Button("إصدار التقرير", variant="primary")
-        status = gr.Markdown()
-        out_files = gr.File(label="تحميل: PDF وWord وصورة", file_count="multiple")
-        preview = gr.Gallery(label="معاينة التقرير", columns=2, height="auto", object_fit="contain")
-        go.click(make_report, [gender, stage, grade, subject, subj_other, ttype, sem,
-                               names_text, key_df, review, actions, reviewed], [status, out_files, preview])
+st.divider()
 
-    gr.HTML("<div class='foot'>جميع الحقوق محفوظة © مدارس سهما الأهلية – الإشراف الأكاديمي والجودة ١٤٤٨هـ<br>"
-            "يُستخدم هذا التطبيق لأغراض تعليمية داخل المدرسة، وتُعالَج الصور لإصدار التقرير فقط ولا يحفظها التطبيق.</div>")
+# ٢. كشف الأسماء ونموذج الإجابة
+st.subheader("٢. كشف الأسماء ونموذج الإجابة")
+names_text = st.text_area(
+    "أسماء الصف بترتيب الكشف (اسم في كل سطر)",
+    height=180,
+    placeholder="الصق الأسماء هنا",
+)
 
-if __name__ == "__main__":
-    demo.launch(css=CSS, theme=gr.themes.Soft(primary_hue="green"))
+q_col1, q_col2 = st.columns([1, 3])
+with q_col1:
+    qcount = st.number_input("عدد الأسئلة", min_value=1, max_value=200, value=10, step=1)
+with q_col2:
+    st.write("")
+    if st.button("إنشاء جدول الأسئلة"):
+        st.session_state.key_df = default_key(qcount)
+
+st.caption("نموذج الإجابة: المهارة مهارة حقيقية لا اسم درس، والأسئلة التي تقيس الشيء نفسه تأخذ اسم المهارة نفسه")
+edited_key = st.data_editor(
+    st.session_state.key_df,
+    num_rows="dynamic",
+    use_container_width=True,
+    key="key_editor",
+)
+st.session_state.key_df = edited_key
+
+kf_col1, kf_col2 = st.columns([3, 1])
+with kf_col1:
+    key_file = st.file_uploader(
+        "نموذج الإجابة (Word أو PDF أو صورة): يُقرأ منه رقم السؤال والإجابة والمهارة",
+        type=["docx", "pdf", "png", "jpg", "jpeg", "webp"],
+    )
+with kf_col2:
+    st.write("")
+    if st.button("قراءة نموذج الإجابة"):
+        new_df, msg = read_key_file(key_file, st.session_state.key_df)
+        st.session_state.key_df = new_df
+        st.session_state.key_msg = msg
+        st.rerun()
+
+ki_col1, ki_col2 = st.columns([3, 1])
+with ki_col1:
+    key_img = st.file_uploader(
+        "أو صورة ورقة إجابة مظللة بالإجابات الصحيحة (للإجابات فقط)",
+        type=["pdf", "png", "jpg", "jpeg", "webp"],
+    )
+with ki_col2:
+    st.write("")
+    if st.button("قراءة الإجابات من ورقة التظليل"):
+        new_df, msg = read_key_image(key_img, st.session_state.key_df)
+        st.session_state.key_df = new_df
+        st.session_state.key_msg = msg
+        st.rerun()
+
+if st.session_state.key_msg:
+    st.info(st.session_state.key_msg)
+
+st.divider()
+
+# ٣. الأوراق المصححة
+st.subheader("٣. الأوراق المصححة")
+st.write("ارفع **ملف PDF واحدًا** فيه كل الأوراق **بنفس ترتيب كشف الأسماء** (أو صورًا بالترتيب).")
+f_col1, f_col2 = st.columns([3, 1])
+with f_col1:
+    files = st.file_uploader(
+        "ملف PDF للأوراق المصححة",
+        type=["pdf", "png", "jpg", "jpeg", "webp"],
+        accept_multiple_files=True,
+    )
+with f_col2:
+    ppp = st.number_input("عدد صفحات الورقة الواحدة في الملف", min_value=1, max_value=50, value=1, step=1)
+
+if st.button("قراءة الأوراق", type="primary"):
+    pbar = st.progress(0.0)
+    st_cap = st.empty()
+    rev_df, gal, r_msg = read_papers(files, ppp, names_text, st.session_state.key_df, pbar, st_cap)
+    st.session_state.review_df = rev_df
+    st.session_state.gallery = gal
+    st.session_state.read_msg = r_msg
+
+if st.session_state.read_msg:
+    st.info(st.session_state.read_msg)
+
+st.divider()
+
+# ٤. المراجعة قبل الإصدار
+st.subheader("٤. المراجعة قبل الإصدار")
+st.markdown(
+    "<div class='note'><b>ملاحظة مهمة قبل التحميل:</b> تُراجَع الأسماء والدرجات المقروءة مع كشف الدرجات الورقي سطرًا سطرًا. "
+    "وأي اسم غير واضح الخط يُوضَّح أولًا، ولا يصدر التقرير قبل توضيحه.</div>",
+    unsafe_allow_html=True,
+)
+
+if st.session_state.gallery:
+    st.caption("خانة الاسم في كل ورقة")
+    g_cols = st.columns(2)
+    for idx, (img, cap) in enumerate(st.session_state.gallery):
+        with g_cols[idx % 2]:
+            st.image(img, caption=cap, use_container_width=True)
+
+if not st.session_state.review_df.empty:
+    st.caption("الإجابات المقروءة: يمكن تعديل أي خانة. أسئلة الاختيار بحرف (A B C D)، والمقالي بالدرجة")
+    edited_review = st.data_editor(
+        st.session_state.review_df,
+        num_rows="dynamic",
+        use_container_width=True,
+        key="review_editor",
+    )
+    st.session_state.review_df = edited_review
+else:
+    st.caption("ستظهر هنا جدول الإجابات المقروءة بعد الضغط على «قراءة الأوراق».")
+
+st.divider()
+
+# ٥. التقرير
+st.subheader("٥. التقرير")
+if st.button("اقتراح الإجراءات"):
+    st.session_state.actions_text = suggest(names_text, st.session_state.key_df, st.session_state.review_df, gender)
+
+actions = st.text_area(
+    "الإجراءات المقترحة (إجراء في كل سطر، ويمكن تعديلها؛ إن تُركت فارغة تُقترح تلقائيًا)",
+    value=st.session_state.actions_text,
+    height=130,
+)
+st.session_state.actions_text = actions
+
+reviewed = st.checkbox("راجعتُ الأسماء والدرجات مع كشف الدرجات، وكل الأسماء واضحة.")
+
+if st.button("إصدار التقرير", type="primary"):
+    status_txt, artifacts, prev_imgs = make_report(
+        gender, stage, grade, subject, subj_other, ttype, sem,
+        names_text, st.session_state.key_df, st.session_state.review_df,
+        st.session_state.actions_text, reviewed,
+    )
+    st.session_state.report_status = status_txt
+    st.session_state.report_artifacts = artifacts
+    st.session_state.report_preview = prev_imgs
+
+if st.session_state.report_status:
+    if st.session_state.report_status.startswith("✓"):
+        st.success(st.session_state.report_status)
+    else:
+        st.markdown(st.session_state.report_status)
+
+if st.session_state.report_artifacts:
+    st.caption("تحميل: PDF وWord وصورة")
+    d1, d2, d3 = st.columns(3)
+    with d1:
+        fname, data_bytes, _ = st.session_state.report_artifacts["pdf"]
+        st.download_button("تحميل PDF", data=data_bytes, file_name=fname, mime="application/pdf")
+    with d2:
+        fname, data_bytes, _ = st.session_state.report_artifacts["docx"]
+        st.download_button(
+            "تحميل Word",
+            data=data_bytes,
+            file_name=fname,
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+    with d3:
+        fname, data_bytes, _ = st.session_state.report_artifacts["png"]
+        st.download_button("تحميل صورة PNG", data=data_bytes, file_name=fname, mime="image/png")
+
+if st.session_state.report_preview:
+    st.caption("معاينة التقرير")
+    p_cols = st.columns(2)
+    for idx, p_img in enumerate(st.session_state.report_preview):
+        with p_cols[idx % 2]:
+            st.image(p_img, caption=f"صفحة {idx + 1}", use_container_width=True)
+
+st.markdown(
+    "<div class='foot'>جميع الحقوق محفوظة ©️ مدارس سهما الأهلية – الإشراف الأكاديمي والجودة ١٤٤٨هـ<br>"
+    "يُستخدم هذا التطبيق لأغراض تعليمية داخل المدرسة، وتُعالَج الصور لإصدار التقرير فقط ولا يحفظها التطبيق.</div>",
+    unsafe_allow_html=True,
+)

@@ -1,11 +1,13 @@
 """قراءة كشف الأسماء من ملف: Excel أو CSV أو Word أو PDF أو صورة."""
 from difflib import SequenceMatcher
 import re
-from typing import List
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
+
+from common import normalize_ar as normalize_ar_basic
 
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 SKIP = {
@@ -18,7 +20,6 @@ BAD_PHRASES = {
     "الاسم", "كشف", "ملاحظات",
 }
 AR_CHAR = re.compile(r"[\u0600-\u06FF]")
-AR_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670]")
 
 HEAD_WORDS = (
     "كشف", "الصف", "الفصل", "الشعبة", "مدرسة", "مدارس", "وزارة",
@@ -27,16 +28,23 @@ HEAD_WORDS = (
     "اسم الطالبة", "اسم الطالية",
 )
 
+_HEAD_NORM = tuple(normalize_ar_basic(w) for w in HEAD_WORDS)
+_SKIP_NORM = {normalize_ar_basic(w) for w in SKIP | BAD_PHRASES}
 
-def normalize_ar_basic(text: str) -> str:
-    s = AR_DIACRITICS.sub("", str(text or "").strip())
-    for a, b in (
-        ("أ", "ا"), ("إ", "ا"), ("آ", "ا"),
-        ("ى", "ي"), ("ئ", "ي"), ("ؤ", "و"), ("ة", "ه"),
-    ):
-        s = s.replace(a, b)
-    s = re.sub(r"[^\u0600-\u06FF\s]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+
+def _is_header_text(norm: str) -> bool:
+    """هل النص عنوان/رأس جدول وليس اسمًا؟ المقارنة على مستوى الكلمات لتفادي رفض أسماء صحيحة."""
+    if norm in _SKIP_NORM:
+        return True
+    words = set(norm.split())
+    padded = f" {norm} "
+    for h in _HEAD_NORM:
+        if " " in h:
+            if f" {h} " in padded:
+                return True
+        elif h in words:
+            return True
+    return False
 
 
 def clean_line(t: str) -> str:
@@ -53,7 +61,7 @@ def looks_like_name(t: str) -> bool:
     if not t:
         return False
     norm = normalize_ar_basic(t)
-    if norm in SKIP or norm in BAD_PHRASES or any(w in norm for w in HEAD_WORDS):
+    if _is_header_text(norm):
         return False
     words = t.split()
     if not (2 <= len(words) <= 6):
@@ -80,22 +88,72 @@ def similarity_score(a: str, b: str) -> float:
     return 0.60 * seq + 0.40 * overlap
 
 
-def clean_and_deduplicate_names(raw_names: List[str], dup_threshold: float = 0.76) -> List[str]:
+def clean_and_deduplicate_names(raw_names: List[str], mode: str = "exact") -> List[str]:
+    """تنقية الأسماء.
+
+    mode="none"  : بلا إزالة تكرار (للجداول المنظمة؛ كل صف طالبة).
+    mode="exact" : إزالة التكرار الحرفي فقط بعد التطبيع (الافتراضي).
+    mode="ocr"   : للقراءة الضوئية المتكررة؛ يدمج فقط القراءات شبه المتطابقة جدًا
+                   (فرق حرف واحد تقريبًا) حتى لا تُدمج طالبتان مختلفتان بالخطأ.
+    الأسماء المتشابهة غير المتطابقة تُترك للمراجعة اليدوية (انظر find_similar_pairs).
+    """
     cleaned: List[str] = []
+    seen = set()
     for item in raw_names:
         txt = clean_line(item)
         if not looks_like_name(txt):
             continue
-        merged = False
-        for idx, existing in enumerate(cleaned):
-            if similarity_score(txt, existing) >= dup_threshold:
-                if len(normalize_ar_basic(txt)) > len(normalize_ar_basic(existing)):
-                    cleaned[idx] = txt
-                merged = True
-                break
-        if not merged:
+        norm = normalize_ar_basic(txt)
+        if mode == "none":
             cleaned.append(txt)
+            continue
+        if norm in seen:
+            continue
+        if mode == "ocr":
+            merged = False
+            for idx, existing in enumerate(cleaned):
+                en = normalize_ar_basic(existing)
+                same_len = len(norm.split()) == len(en.split())
+                if same_len and abs(len(norm) - len(en)) <= 1 and SequenceMatcher(None, norm, en).ratio() >= 0.95:
+                    if len(norm) > len(en):
+                        cleaned[idx] = txt
+                        seen.discard(en)
+                        seen.add(norm)
+                    merged = True
+                    break
+            if merged:
+                continue
+        seen.add(norm)
+        cleaned.append(txt)
     return cleaned
+
+
+def find_similar_pairs(names: List[str], threshold: float = 0.80) -> List[Tuple[str, str]]:
+    """أزواج أسماء متشابهة (ليست متطابقة) لتنبيه المعلم؛ لا يُدمج شيء تلقائيًا."""
+    out: List[Tuple[str, str]] = []
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            if similarity_score(names[i], names[j]) >= threshold:
+                out.append((names[i], names[j]))
+    return out
+
+
+def match_name(raw: str, roster: List[str]) -> Tuple[Optional[str], float]:
+    """يطابق الاسم المقروء ضوئيًا مع الكشف. يرجع (الاسم، الدرجة) أو (None، أفضل درجة).
+
+    لا يُقبل التطابق إلا إذا كان واضحًا: درجة كافية وفارق عن ثاني أفضل اسم،
+    وإلا تُترك الورقة «غير مربوطة» ليختار المعلم الاسم بنفسه (لا تخمين بالترتيب).
+    """
+    if not normalize_ar_basic(raw) or not roster:
+        return None, 0.0
+    scored = sorted(((similarity_score(raw, c), c) for c in roster), reverse=True)
+    best, best_name = scored[0]
+    second = scored[1][0] if len(scored) > 1 else 0.0
+    if best >= 0.999:
+        return best_name, best
+    if best >= 0.66 and (best - second) >= 0.06:
+        return best_name, best
+    return None, best
 
 
 def _from_cells(rows: List[List[str]]) -> List[str]:
@@ -105,7 +163,7 @@ def _from_cells(rows: List[List[str]]) -> List[str]:
     best: List[str] = []
     for c in range(ncol):
         col = [clean_line(r[c]) for r in rows if c < len(r)]
-        names = clean_and_deduplicate_names(col)
+        names = clean_and_deduplicate_names(col, mode="none")
         if len(names) > len(best):
             best = names
     return best
@@ -126,7 +184,15 @@ def from_excel(path: str) -> List[str]:
 def from_csv(path: str) -> List[str]:
     import pandas as pd
 
-    df = pd.read_csv(path, header=None, dtype=str, encoding_errors="ignore").fillna("")
+    df = None
+    for enc in ("utf-8-sig", "cp1256", "latin-1"):
+        try:
+            df = pd.read_csv(path, header=None, dtype=str, encoding=enc).fillna("")
+            break
+        except (UnicodeDecodeError, pd.errors.ParserError):
+            continue
+    if df is None:
+        return []
     return _from_cells(df.values.tolist())
 
 
@@ -202,7 +268,7 @@ def from_image(pil: Image.Image) -> List[str]:
         except Exception:
             pass
 
-    return clean_and_deduplicate_names(raw_candidates)
+    return clean_and_deduplicate_names(raw_candidates, mode="ocr")
 
 
 def from_pdf(path: str) -> List[str]:
@@ -218,7 +284,7 @@ def from_pdf(path: str) -> List[str]:
         for n in from_image(pdf[i].render(scale=220 / 72).to_pil()):
             if n not in out:
                 out.append(n)
-    return clean_and_deduplicate_names(out)
+    return clean_and_deduplicate_names(out, mode="ocr")
 
 
 def parse_names_file(path: str) -> List[str]:

@@ -1,5 +1,4 @@
 """إصدار تقرير تحليل الاختبار بنموذج مدارس سهما المعتمد (صفحتان: PDF وWord وصورة)."""
-import base64
 import html
 import io
 import os
@@ -80,9 +79,7 @@ def short_q_label(skill_name: str, q_num: str) -> str:
         return ""
     clean = skill_name.split("(")[0].strip()
     words = [w for w in clean.split() if len(w) > 1 and not w.isdigit()]
-    if not words:
-        return clean[:12]
-    return " ".join(words[:2])
+    return " ".join(words[:2]) if words else clean[:12]
 
 
 def compute(names, key, scores, student_answers=None):
@@ -218,60 +215,60 @@ CSS = """
 @page { size: A4; margin: 0; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: 'Times New Roman', 'Amiri', serif; color: #1a2421; direction: rtl; background: #fff; }
-.page { width: 210mm; height: 297mm; padding: 7.5mm 9mm; overflow: hidden; page-break-after: always; position: relative; }
+.page { width: 210mm; height: 297mm; padding: 7mm 8.5mm; overflow: hidden; page-break-after: always; position: relative; }
 .page:last-child { page-break-after: auto; }
 
-.top-bar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5pt solid #255c43; padding-bottom: 1.5mm; font-size: 9pt; color: #3b4b45; }
-.doc-title { text-align: center; font-size: 13.5pt; font-weight: 700; margin: 2mm 0 1mm; color: #14221c; }
-.prep-by { text-align: center; font-size: 9.5pt; color: #4a5953; margin-bottom: 2.5mm; }
+.top-bar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5pt solid #255c43; padding-bottom: 1.2mm; font-size: 8.8pt; color: #3b4b45; }
+.doc-title { text-align: center; font-size: 13pt; font-weight: 700; margin: 1.8mm 0 0.8mm; color: #14221c; }
+.prep-by { text-align: center; font-size: 9pt; color: #4a5953; margin-bottom: 2mm; }
 
-.kpis { display: flex; gap: 2.5mm; margin-bottom: 2.5mm; }
-.kpi { flex: 1; border: 0.7pt solid #cfd8d4; border-radius: 1.5mm; text-align: center; padding: 1.5mm 1mm; background: #fcfdfd; }
-.kpi b { display: block; font-size: 15pt; color: #14221c; }
-.kpi span { font-size: 9pt; color: #45544e; }
+.kpis { display: flex; gap: 2mm; margin-bottom: 2mm; }
+.kpi { flex: 1; border: 0.7pt solid #cfd8d4; border-radius: 1.5mm; text-align: center; padding: 1.2mm 1mm; background: #fcfdfd; }
+.kpi b { display: block; font-size: 14.5pt; color: #14221c; }
+.kpi span { font-size: 8.8pt; color: #45544e; }
 
-.panel { border: 0.7pt solid #d4dcd8; border-radius: 1.5mm; padding: 2mm 2.5mm; margin-bottom: 2.5mm; background: #fff; }
-.panel-title { font-size: 10.5pt; font-weight: 700; margin: 0 0 1.5mm; color: #1b2e26; }
+.panel { border: 0.7pt solid #d4dcd8; border-radius: 1.5mm; padding: 1.8mm 2.2mm; margin-bottom: 2mm; background: #fff; }
+.panel-title { font-size: 10pt; font-weight: 700; margin: 0 0 1.2mm; color: #1b2e26; }
 
-.skill-row { display: flex; align-items: center; gap: 2mm; margin: 1.1mm 0; font-size: 9.2pt; }
-.skill-name { width: 76mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skill-track { flex: 1; height: 4.2mm; background: #eef1f0; border-radius: 1mm; overflow: hidden; position: relative; }
+.skill-row { display: flex; align-items: center; gap: 2mm; margin: 0.9mm 0; font-size: 8.8pt; }
+.skill-name { width: 78mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skill-track { flex: 1; height: 3.8mm; background: #eef1f0; border-radius: 1mm; overflow: hidden; }
 .skill-fill { height: 100%; background: #4f86c6; }
-.skill-pct { width: 14mm; text-align: left; font-weight: 700; font-size: 9pt; }
+.skill-pct { width: 13mm; text-align: left; font-weight: 700; font-size: 8.6pt; }
 
-.mid-row { display: flex; gap: 2.5mm; margin-bottom: 2.5mm; }
+.mid-row { display: flex; gap: 2mm; margin-bottom: 2mm; }
 .mid-row .panel { margin-bottom: 0; }
-.dist-box { width: 52mm; }
+.dist-box { width: 50mm; }
 .q-box { flex: 1; }
 
-.vchart { position: relative; height: 46mm; border-bottom: 0.8pt solid #889690; display: flex; align-items: flex-end; gap: 1.5mm; padding: 4mm 1mm 0; }
+.vchart { position: relative; height: 42mm; border-bottom: 0.8pt solid #889690; display: flex; align-items: flex-end; gap: 1.2mm; padding: 3.5mm 1mm 0; }
 .threshold-line { position: absolute; left: 0; right: 0; bottom: 50%; border-top: 0.9pt dashed #7a8882; pointer-events: none; z-index: 1; }
 .vcol { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; z-index: 2; }
-.vval { font-size: 7.5pt; font-weight: 700; margin-bottom: 0.6mm; }
+.vval { font-size: 7.2pt; font-weight: 700; margin-bottom: 0.5mm; }
 .vbar { width: 72%; border-radius: 0.6mm 0.6mm 0 0; }
 
-.vlabels { display: flex; gap: 1.5mm; padding: 0.8mm 1mm 0; }
-.vlabels div { flex: 1; text-align: center; font-size: 7.3pt; line-height: 1.2; color: #2b3833; }
-.legend-note { text-align: center; font-size: 8pt; color: #4c5b55; margin-top: 1.2mm; }
+.vlabels { display: flex; gap: 1.2mm; padding: 0.7mm 1mm 0; }
+.vlabels div { flex: 1; text-align: center; font-size: 7pt; line-height: 1.15; color: #2b3833; }
+.legend-note { text-align: center; font-size: 7.6pt; color: #4c5b55; margin-top: 1mm; }
 
-.actions-list { margin: 0; padding-right: 5mm; font-size: 9.4pt; line-height: 1.5; }
-.actions-list li { margin-bottom: 0.8mm; }
+.actions-list { margin: 0; padding-right: 4.5mm; font-size: 9pt; line-height: 1.45; }
+.actions-list li { margin-bottom: 0.6mm; }
 
-.p2-title { text-align: center; font-size: 13pt; font-weight: 700; margin: 0 0 1.5mm; }
-.p2-sub { text-align: center; font-size: 8.5pt; color: #4f5e58; margin-bottom: 2mm; }
-table.res-tbl { width: 100%; border-collapse: collapse; margin-bottom: 2.5mm; }
-table.res-tbl th, table.res-tbl td { border: 0.6pt solid #9aa8a2; padding: 1.1mm 1.5mm; text-align: center; }
+.p2-title { text-align: center; font-size: 12pt; font-weight: 700; margin: 0 0 1mm; }
+.p2-sub { text-align: center; font-size: 8pt; color: #4f5e58; margin-bottom: 1.5mm; }
+table.res-tbl { width: 100%; border-collapse: collapse; margin-bottom: 2mm; }
+table.res-tbl th, table.res-tbl td { border: 0.6pt solid #9aa8a2; padding: 0.8mm 1.2mm; text-align: center; }
 table.res-tbl th { background: #eef3f1; font-weight: 700; }
 table.res-tbl td.nm { text-align: right; }
 table.res-tbl tr.low-row td { background: #fbe4ea; }
 
-table.grp-tbl { width: 100%; border-collapse: collapse; margin-bottom: 2mm; }
-table.grp-tbl th, table.grp-tbl td { border: 0.6pt solid #9aa8a2; padding: 1.1mm 1.5mm; text-align: right; vertical-align: top; }
+table.grp-tbl { width: 100%; border-collapse: collapse; margin-bottom: 1.5mm; }
+table.grp-tbl th, table.grp-tbl td { border: 0.6pt solid #9aa8a2; padding: 0.8mm 1.2mm; text-align: right; vertical-align: top; }
 table.grp-tbl th { background: #eef3f1; text-align: center; }
-table.grp-tbl td.cnt { text-align: center; width: 14mm; font-weight: 700; }
+table.grp-tbl td.cnt { text-align: center; width: 12mm; font-weight: 700; }
 
-.absent-box { border: 0.7pt solid #c8d2ce; border-radius: 1.5mm; padding: 1.8mm 2.5mm; background: #fafcfb; line-height: 1.5; }
-.pg-foot { position: absolute; bottom: 5mm; left: 9mm; right: 9mm; display: flex; justify-content: space-between; font-size: 8pt; color: #64736d; }
+.absent-box { border: 0.7pt solid #c8d2ce; border-radius: 1.5mm; padding: 1.4mm 2mm; background: #fafcfb; line-height: 1.4; }
+.pg-foot { position: absolute; bottom: 4.5mm; left: 8.5mm; right: 8.5mm; display: flex; justify-content: space-between; font-size: 7.8pt; color: #64736d; }
 """
 
 
@@ -392,7 +389,7 @@ def _html(meta, st, actions, f2):
             )
     h.append("</tbody></table>")
 
-    h.append("<div class='p2-title' style='font-size:1.15em;margin-top:2mm'>مجموعات الدعم حسب المهارة</div>")
+    h.append("<div class='p2-title' style='font-size:1.1em;margin-top:1.5mm'>مجموعات الدعم حسب المهارة</div>")
     h.append("<table class='grp-tbl'><thead><tr><th>المهارة</th><th>العدد</th><th>الطالبات</th></tr></thead><tbody>")
     for sk in st["skills"]:
         weak_txt = "، ".join(sk["weak"]) if sk["weak"] else w["none"]
@@ -413,7 +410,7 @@ def _html(meta, st, actions, f2):
 
 def build_pdf(meta, st, actions):
     last = None
-    for f2 in [10.5, 9.5, 8.5, 8.0, 7.5]:
+    for f2 in [8.5, 8.0, 7.5, 7.0, 6.5, 6.0]:
         doc = HTML(string=_html(meta, st, actions, f2)).render()
         last = doc
         if len(doc.pages) <= 2:

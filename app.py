@@ -168,8 +168,20 @@ def key_list(df: pd.DataFrame) -> List[Dict[str, object]]:
     return key
 
 
-def ar_list(xs) -> str:
-    return "، ".join(R.ar(x) for x in xs)
+def score_student_answers(ans_map: Dict[str, str], key_items: List[Dict[str, object]]) -> Dict[str, float]:
+    """تصحيح إجابات الورقة المظللة تلقائيًا من مفتاح الإجابة النموذجي."""
+    earned: Dict[str, float] = {}
+    for k in key_items:
+        q_id = str(k["q"])
+        marks = float(k.get("marks", 1) or 1)
+        given = letters(ans_map.get(q_id, ""))
+        if k.get("essay"):
+            raw_v = str(ans_map.get(q_id, "") or "").strip()
+            earned[q_id] = marks if raw_v and raw_v not in ("0", "0.0", "خطأ") else 0.0
+        else:
+            expected = str(k.get("answer") or "").strip().upper()
+            earned[q_id] = marks if (expected and len(given) == 1 and given == expected) else 0.0
+    return earned
 
 
 st.title("محلل الاختبار – مدارس سهما")
@@ -378,8 +390,7 @@ if "review_df" in ss:
             v = r.get(f"س{k['q']}", "")
             v_str = "" if v is None or str(v).lower() in ("nan", "none") else str(v).strip()
             ans_map[k["q"]] = v_str
-        sc = omr.grade_answers(ans_map, key)
-        scores[nm] = sc
+        scores[nm] = score_student_answers(ans_map, key)
         student_answers[nm] = ans_map
 
     stt = R.compute(names, key, scores, student_answers)

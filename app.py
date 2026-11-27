@@ -136,7 +136,7 @@ def ocr_name_from_strip(strip_arr) -> str:
             return ""
         im = Image.fromarray(strip_arr).convert("L")
         w, h = im.size
-        im = im.resize((int(w * 1.8), int(h * 1.8)), Image.LANCZOS)
+        im = im.resize((int(w * 1.8), int(h * 1.8)), Image.Resampling.LANCZOS)
         txt = pytesseract.image_to_string(im, lang="ara", config="--psm 6")
         for line in txt.splitlines():
             cleaned = N.clean_line(line)
@@ -173,12 +173,12 @@ def ar_list(xs) -> str:
 
 
 st.title("محلل الاختبار – مدارس سهما")
-st.caption("ارفع كشف الأسماء ونموذج الإجابة وملف PDF لأوراق الاختبار، وسيتم ربط الأسماء وتصحيح الأوراق غير المصححة تلقائيًا.")
+st.caption("ارفع كشف الأسماء ونموذج الإجابة وملف PDF لأوراق الاختبار، وسيتم ربط الأسماء وتصحيح الأوراق المظللة تلقائيًا.")
 
 st.markdown(
     "<div class='rule-box'>"
     "• إذا كان اسم الطالبة <b>غير موجود في كشف الأسماء</b> تُعدّ <b>غائبة</b> تلقائيًا.<br>"
-    "• إذا كان الاسم <b>موجودًا في الكشف والورقة غير مصححة</b>، يتم <b>تصحيحها تلقائيًا</b> من مفتاح الإجابة النموذجي."
+    "• إذا كان الاسم <b>موجودًا في الكشف والورقة مظللة وغير مصححة</b>، يتم <b>تصحيحها تلقائيًا</b> من مفتاح الإجابة النموذجي."
     "</div>",
     unsafe_allow_html=True,
 )
@@ -207,22 +207,25 @@ if up_names and ss.get("names_fp") != fingerprint(up_names):
         except Exception:
             got = []
     ss.names_fp = fingerprint(up_names)
-    ss.names_df = pd.DataFrame({"الاسم": got})
+    ss.names_df = pd.DataFrame({"الاسم": got}, dtype="str")
     ss.names_ver = ss.get("names_ver", 0) + 1
     if got:
         st.success(f"عدد الأسماء المقروءة: {R.ar(len(got))}.")
     else:
         st.warning("لم تُقرأ أسماء من الملف؛ يمكنك إضافتها يدويًا في الجدول.")
 
-if "names_df" not in ss:
-    ss.names_df = pd.DataFrame({"الاسم": pd.Series([], dtype=str)})
+if "names_df" not in ss or not isinstance(ss.names_df, pd.DataFrame):
+    ss.names_df = pd.DataFrame({"الاسم": pd.Series([], dtype="str")})
+else:
+    ss.names_df = ss.names_df.astype({"الاسم": "str"})
 
 names_ed = st.data_editor(
     ss.names_df,
     num_rows="dynamic",
-    width="stretch",
+    use_container_width=True,
+    hide_index=True,
     key=f"names_ed_{ss.get('names_ver', 0)}",
-    column_config={"الاسم": st.column_config.TextColumn("الاسم", width="large")},
+    column_config={"الاسم": st.column_config.TextColumn("الاسم", required=False)},
 )
 names = [str(x).strip() for x in names_ed["الاسم"].tolist() if str(x).strip() and str(x) != "None"]
 
@@ -256,9 +259,10 @@ st.caption("الإجابة حرف A أو B أو C أو D، أو كلمة «مق�
 key_ed = st.data_editor(
     ss.key_df,
     num_rows="dynamic",
-    width="stretch",
+    use_container_width=True,
+    hide_index=True,
     key=f"key_ed_{ss.get('key_ver', 0)}",
-    column_config={"المهارة": st.column_config.TextColumn(width="large")},
+    column_config={"المهارة": st.column_config.TextColumn("المهارة", required=False)},
 )
 key = key_list(key_ed)
 
@@ -298,16 +302,17 @@ if st.button("قراءة وتصحيح الأوراق تلقائيًا", type="pr
             except Exception:
                 res = {"ok": False}
 
-            if res.get("ok"):
-                ans = res.get("answers", [])
-                for j, k in enumerate(mcq):
-                    if j < len(ans):
-                        cells[k["q"]] = ans[j]["choice"]
-                strip_img = res.get("name_strip")
-            else:
+            ans = res.get("answers", [])
+            for j, k in enumerate(mcq):
+                if j < len(ans):
+                    cells[k["q"]] = ans[j]["choice"]
+            strip_img = res.get("name_strip")
+            if strip_img is None:
                 im = Image.open(path).convert("RGB")
                 strip_img = im.crop((0, 0, im.width, int(im.height * 0.25)))
-                notes.append("ورقة غير مصححة آليًا؛ يُصحّح المتاح أو تُدخل الإجابات.")
+
+            if not res.get("ok"):
+                notes.append("تمت القراءة المتاحة؛ راجع/أكمل الإجابات ليتم تصحيحها تلقائيًا.")
 
             detected_raw_name = ocr_name_from_strip(strip_img)
             matched = fuzzy_match_name(detected_raw_name, names)
@@ -339,7 +344,7 @@ if "review_df" in ss:
         cols = st.columns(2)
         for i, im in enumerate(ss.strips):
             if im is not None:
-                cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", width="stretch")
+                cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", use_container_width=True)
 
     df = ss.review_df.copy()
     for k in key:
@@ -347,13 +352,13 @@ if "review_df" in ss:
             df[f"س{k['q']}"] = ""
 
     cfg = {
-        "الورقة": st.column_config.NumberColumn(disabled=True, width="small"),
-        "الاسم": st.column_config.SelectboxColumn(options=[ABSENT_OPT] + names, width="large"),
-        "ملاحظات": st.column_config.TextColumn(disabled=True, width="large"),
+        "الورقة": st.column_config.NumberColumn(disabled=True),
+        "الاسم": st.column_config.SelectboxColumn(options=[ABSENT_OPT] + names),
+        "ملاحظات": st.column_config.TextColumn(disabled=True),
     }
     rev = st.data_editor(
         df,
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
         column_config=cfg,
         key=f"rev_{ss.get('review_ver', 0)}",
@@ -368,17 +373,12 @@ if "review_df" in ss:
         if not nm or nm == ABSENT_OPT or nm not in names or nm in used_names:
             continue
         used_names.add(nm)
-        sc: Dict[str, float] = {}
         ans_map: Dict[str, str] = {}
         for k in key:
             v = r.get(f"س{k['q']}", "")
             v_str = "" if v is None or str(v).lower() in ("nan", "none") else str(v).strip()
             ans_map[k["q"]] = v_str
-            if k["essay"]:
-                x = to_num(v_str, 0.0) or 0.0
-                sc[k["q"]] = min(max(x, 0.0), k["marks"])
-            else:
-                sc[k["q"]] = k["marks"] if k["answer"] and k["answer"] in letters(v_str) else 0.0
+        sc = omr.grade_answers(ans_map, key)
         scores[nm] = sc
         student_answers[nm] = ans_map
 
@@ -420,18 +420,18 @@ if "review_df" in ss:
         o = ss.out
         st.success("تم إصدار التقرير بنجاح.")
         c = st.columns(3)
-        c[0].download_button("تحميل PDF", o["pdf"], o["base"] + ".pdf", "application/pdf", width="stretch")
+        c[0].download_button("تحميل PDF", o["pdf"], o["base"] + ".pdf", "application/pdf", use_container_width=True)
         c[1].download_button(
             "تحميل Word",
             o["docx"],
             o["base"] + ".docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            width="stretch",
+            use_container_width=True,
         )
-        c[2].download_button("تحميل صورة", o["png"], o["base"] + ".png", "image/png", width="stretch")
+        c[2].download_button("تحميل صورة", o["png"], o["base"] + ".png", "image/png", use_container_width=True)
         c = st.columns(2)
         for i, im in enumerate(o["prev"]):
-            c[i % 2].image(im, caption=f"الصفحة {R.ar(i + 1)}", width="stretch")
+            c[i % 2].image(im, caption=f"الصفحة {R.ar(i + 1)}", use_container_width=True)
 
 st.markdown(
     "<div class='foot'>جميع الحقوق محفوظة © مدارس سهما الأهلية – الإشراف الأكاديمي والجودة ١٤٤٨هـ<br>"

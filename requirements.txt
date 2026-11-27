@@ -6,3 +6,4 @@ pypdfium2==5.15.2
 python-docx==1.2.0
 weasyprint==70.0
 pytesseract==0.3.13
+gradio

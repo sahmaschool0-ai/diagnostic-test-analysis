@@ -275,6 +275,20 @@ if "review_df" in ss:
                 cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", **wide(st.image))
 
     df = ss.review_df.copy()
+    pending = [i for i in range(len(df)) if df.at[i, "الاسم"] == P.UNMATCHED]
+    if pending:
+        with st.expander(f"ربط الأوراق بالأسماء ({R.ar(len(pending))} ورقة) – صورة الاسم بجانب قائمة الأسماء", expanded=True):
+            taken = set(df.loc[df["الاسم"] != P.UNMATCHED, "الاسم"])
+            for i in pending:
+                c1, c2 = st.columns([3, 2])
+                if ss.strips[i] is not None:
+                    c1.image(ss.strips[i], caption=f"الورقة {R.ar(i + 1)}", **wide(st.image))
+                pick = c2.selectbox(
+                    f"اسم صاحبة الورقة {R.ar(i + 1)}", [P.UNMATCHED] + [n for n in names if n not in taken],
+                    key=f"assign_{ss.get('review_ver', 0)}_{i}", label_visibility="collapsed",
+                )
+                if pick != P.UNMATCHED:
+                    df.at[i, "الاسم"] = pick
     cfg = {
         "الورقة": st.column_config.NumberColumn(disabled=True),
         "الاسم": st.column_config.SelectboxColumn(options=[P.UNMATCHED] + names),
@@ -294,7 +308,7 @@ if "review_df" in ss:
     st.caption("عدّلي أي خانة ظاهرة خطؤها. درجات المقالي تُدخل رقمًا (حتى درجة السؤال).")
     rev = st.data_editor(
         df, hide_index=True, column_config=cfg,
-        key=f"rev_{ss.get('review_ver', 0)}", **wide(st.data_editor),
+        key=f"rev_{ss.get('review_ver', 0)}_{hash(tuple(df['الاسم']))}", **wide(st.data_editor),
     )
 
     scores, student_answers, unmatched, dup_sel = P.scores_from_review(rev, key, names)

@@ -48,3 +48,17 @@ def test_paste_names_slash_and_lines():
     import names as N
     got = N.from_text("الجوري سامي الشمري / تالا علي الحميد/ترف عمر الرشيدي\nجود حزام الانسي")
     assert got == ["الجوري سامي الشمري", "تالا علي الحميد", "ترف عمر الرشيدي", "جود حزام الانسي"]
+
+
+def test_vision_provider_and_names(monkeypatch):
+    import vision
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    assert vision.provider() is None and vision.ask_json(b"x", "q") == {}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    assert vision.provider() == "claude"
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    assert vision.provider() == "gemini"
+    monkeypatch.setattr(vision, "ask_json", lambda img, prompt, mime="image/png": {"index": 2})
+    import numpy as np
+    assert P.claude_match_names([np.zeros((10, 10, 3), dtype="uint8"), None], ["أ ب ج", "د هـ و"]) == ["د هـ و", None]

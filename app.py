@@ -15,16 +15,31 @@ st.set_page_config(page_title="محلل الاختبار – مدارس سهما
 st.markdown(
     """
 <style>
-html, body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"] { direction: rtl; }
+html, body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"], .main { direction: rtl; text-align: right; }
 [data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not(.material-icons):not(.material-symbols-rounded) {
     font-family: 'Times New Roman', 'Amiri', serif;
 }
-[data-testid="stDataFrame"], [data-testid="stDataEditor"] { direction: ltr; }
+.block-container { max-width: 1100px; padding-top: 2rem; margin: 0 auto; }
+h1, h2, h3, h4, h5, p, label, li, .stMarkdown, [data-testid="stCaptionContainer"], [data-testid="stWidgetLabel"],
+[data-testid="stMarkdownContainer"], [data-testid="stAlert"], [data-testid="stFileUploader"] label { text-align: right !important; direction: rtl; }
+h1 { color: #14221c; font-weight: 800; border-bottom: 3px solid #255c43; padding-bottom: .4rem; margin-bottom: .4rem; }
+h3 { color: #255c43; border-right: 5px solid #255c43; padding-right: .6rem !important; margin-top: 1.6rem; }
+[data-testid="stCaptionContainer"] { color: #5d6b66; }
+[data-testid="stDataFrame"], [data-testid="stDataEditor"] { direction: ltr; border: 1px solid #d4dcd8; border-radius: 8px; }
+[data-baseweb="select"] > div, [data-baseweb="input"] > div, textarea { border-radius: 8px !important; }
+[data-testid="stSelectbox"] [data-baseweb="select"] div { text-align: right; }
+[data-testid="stFileUploaderDropzone"] { border: 1.5px dashed #255c43; background: #f6faf8; border-radius: 10px; }
+.stButton > button, .stDownloadButton > button { border-radius: 8px; font-weight: 700; }
+.stButton > button[kind="primary"] { background: #255c43; border-color: #255c43; color: #fff; }
+.stButton > button[kind="primary"]:hover { background: #1c4733; border-color: #1c4733; }
+[data-testid="stMetric"] { background: #f6faf8; border: 1px solid #d4dcd8; border-radius: 10px; padding: 10px 14px; text-align: right; }
+[data-testid="stMetricLabel"], [data-testid="stMetricValue"] { justify-content: flex-start; }
+[data-testid="stExpander"] { border-radius: 10px; border: 1px solid #d4dcd8; }
 .rule-box {
     border-right: 4px solid #255c43; background: #eef6f1; padding: 10px 14px;
-    border-radius: 6px; color: #162620; margin-bottom: 12px;
+    border-radius: 8px; color: #162620; margin-bottom: 12px; line-height: 1.9; text-align: right;
 }
-.foot { text-align: center; color: #5d6b66; font-size: 14px; line-height: 1.8; margin-top: 30px; }
+.foot { text-align: center !important; color: #5d6b66; font-size: 14px; line-height: 1.8; margin-top: 30px; }
 </style>
 """,
     unsafe_allow_html=True,

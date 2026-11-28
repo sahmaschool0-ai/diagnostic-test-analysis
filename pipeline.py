@@ -194,25 +194,25 @@ def key_conflicts(key: List[Dict[str, object]], sheet_results: List[Dict]) -> Li
     return []
 
 
-# ---------------------------------------------------------------- قراءة الأسماء بـ Claude (اختياري)
+# ---------------------------------------------------------------- قراءة الأسماء بالذكاء الاصطناعي (اختياري)
 def claude_available() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+    """اسم قديم محفوظ للتوافق: هل يوجد مزوّد ذكاء اصطناعي (Gemini أو Claude)؟"""
+    import vision
+
+    return vision.available()
 
 
 def claude_match_names(strips, roster: List[str]) -> List[Optional[str]]:
-    """يرسل شريط الاسم المكتوب بخط اليد مع الكشف لنموذج Claude ويرجع الاسم المطابق (أو None).
-
-    اختياري: يعمل فقط إن وُجد ANTHROPIC_API_KEY. لا يُخمَّن اسم خارج الكشف، وإن لم يتأكد يرجع None.
-    """
-    import base64
+    """يرسل شريط الاسم (خط اليد) مع الكشف للنموذج ويرجع الاسم المطابق أو None. لا تخمين خارج الكشف."""
     import io
-    import json
 
-    import anthropic
+    import vision
 
-    client = anthropic.Anthropic()
-    model = os.environ.get("SAHMA_VISION_MODEL", "claude-opus-5-5")
     listing = "\n".join(f"{i + 1}. {n}" for i, n in enumerate(roster))
+    prompt = (
+        "الصورة شريط اسم الطالبة من ورقة إجابة (قد يكون بخط اليد). هذا كشف الأسماء:\n" + listing +
+        "\nأجب بـ JSON فقط: {\"index\": رقم الاسم المطابق في الكشف أو null إن لم تتأكد}. لا تخمّن."
+    )
     out: List[Optional[str]] = []
     for s in strips:
         if s is None:
@@ -220,29 +220,8 @@ def claude_match_names(strips, roster: List[str]) -> List[Optional[str]]:
             continue
         buf = io.BytesIO()
         Image.fromarray(s).convert("RGB").save(buf, "PNG")
-        b64 = base64.standard_b64encode(buf.getvalue()).decode()
-        try:
-            msg = client.messages.create(
-                model=model,
-                max_tokens=200,
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
-                        {"type": "text", "text": (
-                            "الصورة شريط اسم الطالبة من ورقة إجابة (قد يكون بخط اليد). "
-                            "هذا كشف الأسماء:\n" + listing +
-                            "\nأجب بـ JSON فقط: {\"index\": رقم الاسم المطابق في الكشف أو null إن لم تتأكد}. لا تخمّن."
-                        )},
-                    ],
-                }],
-            )
-            txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-            m = re.search(r"\{.*\}", txt, re.S)
-            idx = json.loads(m.group(0)).get("index") if m else None
-            out.append(roster[int(idx) - 1] if isinstance(idx, int) and 1 <= idx <= len(roster) else None)
-        except Exception:  # noqa: BLE001
-            out.append(None)
+        idx = vision.ask_json(buf.getvalue(), prompt).get("index")
+        out.append(roster[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(roster) else None)
     return out
 
 

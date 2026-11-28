@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import names as N
+import vision
 import pipeline as P
 import keyparse
 import report as R
@@ -136,7 +137,7 @@ if up_names and ss.get("names_fp") != fingerprint(up_names):
         if up_names.name.lower().endswith((".png", ".jpg", ".jpeg")) and not P.claude_available():
             st.warning(
                 "قراءة الأسماء من الصور بدون الذكاء الاصطناعي ضعيفة وقد تحوي أخطاء أو تكرارًا. "
-                "الأدق: رفع Excel أو Word أو لصق الأسماء في الصندوق التالي، أو تفعيل مفتاح Claude."
+                "الأدق: رفع Excel أو Word أو لصق الأسماء في الصندوق التالي، أو تفعيل مفتاح Gemini (مجاني) أو Claude."
             )
     else:
         st.warning("لم تُقرأ أسماء من الملف؛ يمكنك إضافتها يدويًا في الجدول.")
@@ -240,7 +241,7 @@ papers_up = c[0].file_uploader(
 )
 use_ai = False
 if P.claude_available():
-    use_ai = st.checkbox("قراءة الأسماء المكتوبة بخط اليد بالذكاء الاصطناعي (Claude) ومطابقتها بالكشف", value=True)
+    use_ai = st.checkbox(f"قراءة الأسماء المكتوبة بخط اليد بالذكاء الاصطناعي ({vision.provider_label()}) ومطابقتها بالكشف", value=True)
 ppp = c[1].number_input("عدد صفحات الورقة الواحدة", min_value=1, max_value=6, value=1)
 orient = c[2].selectbox("ترتيب الخيارات في ورقة الإجابة", ORIENT)
 rtl = orient == ORIENT[0]

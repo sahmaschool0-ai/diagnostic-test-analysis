@@ -274,32 +274,19 @@ def from_image(pil: Image.Image) -> List[str]:
 
 
 def claude_roster(pil: Image.Image) -> List[str]:
-    """يقرأ كشف الأسماء من صورة بنموذج Claude (دقيق مع الصور والخط اليدوي). يتطلب ANTHROPIC_API_KEY."""
-    import base64
+    """يقرأ كشف الأسماء من صورة بنموذج ذكاء اصطناعي (Gemini أو Claude) إن توفّر مفتاح."""
     import io
-    import json
-    import os
 
-    import anthropic
+    import vision
 
     buf = io.BytesIO()
     ImageOps.exif_transpose(pil).convert("RGB").save(buf, "JPEG", quality=92)
-    b64 = base64.standard_b64encode(buf.getvalue()).decode()
-    client = anthropic.Anthropic()
-    msg = client.messages.create(
-        model=os.environ.get("SAHMA_VISION_MODEL", "claude-opus-5-5"),
-        max_tokens=2000,
-        messages=[{"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
-            {"type": "text", "text": (
-                "هذه صورة كشف أسماء طالبات. استخرج الأسماء بالترتيب كما هي مكتوبة (بالعربية) دون ترقيم "
-                "ودون علامات هامشية. أجب بـ JSON فقط: {\"names\": [\"...\"]}"
-            )},
-        ]}],
+    data = vision.ask_json(
+        buf.getvalue(),
+        "هذه صورة كشف أسماء طالبات. استخرج الأسماء بالترتيب كما هي مكتوبة (بالعربية) دون ترقيم "
+        "ودون علامات هامشية. أجب بـ JSON فقط: {\"names\": [\"...\"]}",
+        mime="image/jpeg",
     )
-    txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-    m = re.search(r"\{.*\}", txt, re.S)
-    data = json.loads(m.group(0)) if m else {}
     return clean_and_deduplicate_names([str(x) for x in data.get("names", [])], mode="none")
 
 
@@ -334,7 +321,9 @@ def parse_names_file(path: str) -> List[str]:
     img = Image.open(path)
     import os
 
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    import vision
+
+    if vision.available():
         try:
             got = claude_roster(img)
             if got:

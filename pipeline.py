@@ -139,7 +139,7 @@ def detect_name(strip_arr, roster: List[str]) -> Tuple[Optional[str], str]:
         nm, score = N.match_name(cand, roster)
         if not best_raw:
             best_raw = cand
-        if nm is not None and score > best_score:
+        if nm is not None and score >= 0.85 and score > best_score:  # خط اليد: لا ربط إلا بتطابق قوي جدًا
             best_name, best_score, best_raw = nm, score, cand
     return best_name, best_raw
 

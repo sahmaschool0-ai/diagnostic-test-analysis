@@ -271,6 +271,36 @@ def from_image(pil: Image.Image) -> List[str]:
     return clean_and_deduplicate_names(raw_candidates, mode="ocr")
 
 
+def claude_roster(pil: Image.Image) -> List[str]:
+    """يقرأ كشف الأسماء من صورة بنموذج Claude (دقيق مع الصور والخط اليدوي). يتطلب ANTHROPIC_API_KEY."""
+    import base64
+    import io
+    import json
+    import os
+
+    import anthropic
+
+    buf = io.BytesIO()
+    ImageOps.exif_transpose(pil).convert("RGB").save(buf, "JPEG", quality=92)
+    b64 = base64.standard_b64encode(buf.getvalue()).decode()
+    client = anthropic.Anthropic()
+    msg = client.messages.create(
+        model=os.environ.get("SAHMA_VISION_MODEL", "claude-opus-5-5"),
+        max_tokens=2000,
+        messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
+            {"type": "text", "text": (
+                "هذه صورة كشف أسماء طالبات. استخرج الأسماء بالترتيب كما هي مكتوبة (بالعربية) دون ترقيم "
+                "ودون علامات هامشية. أجب بـ JSON فقط: {\"names\": [\"...\"]}"
+            )},
+        ]}],
+    )
+    txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    m = re.search(r"\{.*\}", txt, re.S)
+    data = json.loads(m.group(0)) if m else {}
+    return clean_and_deduplicate_names([str(x) for x in data.get("names", [])], mode="none")
+
+
 def from_pdf(path: str) -> List[str]:
     import pypdfium2 as pdfium
 
@@ -299,4 +329,14 @@ def parse_names_file(path: str) -> List[str]:
         return from_pdf(path)
     if p.endswith(".txt"):
         return from_text(open(path, encoding="utf-8", errors="ignore").read())
-    return from_image(Image.open(path))
+    img = Image.open(path)
+    import os
+
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        try:
+            got = claude_roster(img)
+            if got:
+                return got
+        except Exception:  # noqa: BLE001
+            pass
+    return from_image(img)

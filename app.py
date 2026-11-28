@@ -118,6 +118,11 @@ if up_names and ss.get("names_fp") != fingerprint(up_names):
         st.error(f"تعذرت قراءة الملف: {err}")
     elif got:
         st.success(f"عدد الأسماء المقروءة: {R.ar(len(got))}. راجعي القائمة وصحّحي أي اسم عند الحاجة.")
+        if up_names.name.lower().endswith((".png", ".jpg", ".jpeg")) and not P.claude_available():
+            st.warning(
+                "قراءة الأسماء من الصور بدون الذكاء الاصطناعي ضعيفة وقد تحوي أخطاء أو تكرارًا. "
+                "الأدق: رفع Excel أو Word أو لصق الأسماء في الصندوق التالي، أو تفعيل مفتاح Claude."
+            )
     else:
         st.warning("لم تُقرأ أسماء من الملف؛ يمكنك إضافتها يدويًا في الجدول.")
 
@@ -125,6 +130,13 @@ if "names_df" not in ss or not isinstance(ss.names_df, pd.DataFrame):
     ss.names_df = pd.DataFrame({"الاسم": pd.Series([], dtype="str")})
 else:
     ss.names_df = ss.names_df.astype({"الاسم": "str"})
+
+with st.expander("أو الصقي الأسماء هنا (اسم في كل سطر)"):
+    pasted = st.text_area("الأسماء", height=160, key="paste_names", label_visibility="collapsed")
+    if st.button("اعتماد الأسماء الملصوقة") and pasted.strip():
+        ss.names_df = pd.DataFrame({"الاسم": N.from_text(pasted)}, dtype="str")
+        ss.names_ver = ss.get("names_ver", 0) + 1
+        st.rerun()
 
 names_ed = st.data_editor(
     ss.names_df,
@@ -188,15 +200,19 @@ key_ed = st.data_editor(
     column_config={"المهارة": st.column_config.TextColumn("المهارة", required=False)},
     **wide(st.data_editor),
 )
+_has_answers = any(str(x or "").strip() for x in key_ed["الإجابة"].tolist())
 model_first = st.checkbox(
     "أول ورقة في ملف الأوراق هي «نموذج المعلمة» (مظللة بالإجابات الصحيحة) – خذي الإجابات الصحيحة منها",
-    value=False,
+    value=not _has_answers,
+    key=f"model_first_{ss.get('key_ver', 0)}_{int(_has_answers)}",
     help="يُقرأ نموذج الإجابة من تظليل الورقة الأولى ويُملأ عمود «الإجابة»، ولا تُحتسب الورقة الأولى طالبة.",
 )
 key = P.key_list(key_ed)
 problems = P.key_problems(key)
 if model_first:
     problems = [x for x in problems if not x.startswith("أسئلة بلا إجابة")]
+elif any(x.startswith("أسئلة بلا إجابة") for x in problems):
+    st.info("نموذج الإجابة بلا إجابات صحيحة: اكتبيها في الجدول، أو فعّلي الخيار أعلاه ليُقرأ من الورقة الأولى (نموذج المعلمة).")
 for pr in problems:
     st.error(pr)
 

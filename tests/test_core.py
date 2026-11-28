@@ -31,3 +31,14 @@ def test_key_problems_flags_missing_answers():
 def test_key_conflicts():
     assert P.key_conflicts(KEY, [{"rows": 5}, {"rows": 5}, {"rows": 5}])
     assert not P.key_conflicts(KEY, [{"rows": 10}])
+
+
+def test_weak_name_ocr_not_linked(monkeypatch):
+    monkeypatch.setattr(P, "ocr_lines", lambda strip: ["نوره محمد العنزي"])
+    nm, _ = P.detect_name(object(), ["نوره مشعل الشمري", "نوره محمد الشمري"])
+    assert nm is None
+
+
+def test_paste_names():
+    import names as N
+    assert N.from_text("الجوري سامي الشمري\nتالا علي الحميد\n") == ["الجوري سامي الشمري", "تالا علي الحميد"]

@@ -144,6 +144,108 @@ def detect_name(strip_arr, roster: List[str]) -> Tuple[Optional[str], str]:
     return best_name, best_raw
 
 
+# ---------------------------------------------------------------- نموذج المعلمة (الورقة الأولى)
+def key_from_model_sheet(path: str, base_key: List[Dict[str, object]], rtl: bool = True):
+    """يقرأ ورقة نموذج المعلمة (مظللة بالإجابات الصحيحة) ويملأ إجابات المفتاح منها.
+
+    يرجع (مفتاح جديد، ملاحظات). الأسئلة التي لم تُقرأ بوضوح (فارغة/متعددة) تبقى بلا إجابة
+    وتُذكر في الملاحظات؛ ولا يُكمل التصحيح حتى تُستكمل.
+    """
+    mcq = [k for k in base_key if not k["essay"]]
+    notes: List[str] = []
+    try:
+        res = omr.read_sheet(omr.load_image(path), num_questions=max(len(mcq), 1), rtl=rtl)
+    except Exception as ex:  # noqa: BLE001
+        return base_key, [f"تعذرت قراءة نموذج المعلمة: {ex}"]
+    ans = res.get("answers", [])
+    if not ans:
+        return base_key, ["تعذرت قراءة نموذج المعلمة (لم تُكتشف الدوائر)."]
+    if res.get("rows", 0) and res["rows"] != len(mcq):
+        notes.append(f"اكتُشف {res['rows']} صفًا في نموذج المعلمة والمفتاح فيه {len(mcq)} سؤالًا – تحققي من عدد الأسئلة")
+    out = []
+    j = 0
+    for k in base_key:
+        k2 = dict(k)
+        if not k["essay"]:
+            a = ans[j] if j < len(ans) else {"choice": "", "state": "blank"}
+            j += 1
+            if a["state"] == "ok":
+                k2["answer"] = a["choice"]
+            else:
+                k2["answer"] = ""
+                notes.append(f"س{k['q']}: لم تُقرأ إجابة النموذج بوضوح ({'تظليل متعدد' if a['state'] == 'multi' else 'فارغة'})")
+        out.append(k2)
+    return out, notes
+
+
+def default_key(n: int) -> List[Dict[str, object]]:
+    return [dict(q=str(i), answer="", essay=False, marks=1.0, skill="") for i in range(1, n + 1)]
+
+
+def key_conflicts(key: List[Dict[str, object]], sheet_results: List[Dict]) -> List[str]:
+    """يقارن عدد الأسئلة في المفتاح بما اكتُشف فعلًا في الأوراق (يكشف مفتاحًا لاختبار آخر)."""
+    mcq = [k for k in key if not k["essay"]]
+    rows = [r.get("rows", 0) for r in sheet_results if r.get("rows")]
+    if not rows or not mcq:
+        return []
+    common = max(set(rows), key=rows.count)
+    if common != len(mcq):
+        return [f"أغلب الأوراق فيها {common} أسئلة بينما نموذج الإجابة فيه {len(mcq)} – قد يكون النموذج لاختبار آخر."]
+    return []
+
+
+# ---------------------------------------------------------------- قراءة الأسماء بـ Claude (اختياري)
+def claude_available() -> bool:
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
+def claude_match_names(strips, roster: List[str]) -> List[Optional[str]]:
+    """يرسل شريط الاسم المكتوب بخط اليد مع الكشف لنموذج Claude ويرجع الاسم المطابق (أو None).
+
+    اختياري: يعمل فقط إن وُجد ANTHROPIC_API_KEY. لا يُخمَّن اسم خارج الكشف، وإن لم يتأكد يرجع None.
+    """
+    import base64
+    import io
+    import json
+
+    import anthropic
+
+    client = anthropic.Anthropic()
+    model = os.environ.get("SAHMA_VISION_MODEL", "claude-opus-5-5")
+    listing = "\n".join(f"{i + 1}. {n}" for i, n in enumerate(roster))
+    out: List[Optional[str]] = []
+    for s in strips:
+        if s is None:
+            out.append(None)
+            continue
+        buf = io.BytesIO()
+        Image.fromarray(s).convert("RGB").save(buf, "PNG")
+        b64 = base64.standard_b64encode(buf.getvalue()).decode()
+        try:
+            msg = client.messages.create(
+                model=model,
+                max_tokens=200,
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+                        {"type": "text", "text": (
+                            "الصورة شريط اسم الطالبة من ورقة إجابة (قد يكون بخط اليد). "
+                            "هذا كشف الأسماء:\n" + listing +
+                            "\nأجب بـ JSON فقط: {\"index\": رقم الاسم المطابق في الكشف أو null إن لم تتأكد}. لا تخمّن."
+                        )},
+                    ],
+                }],
+            )
+            txt = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+            m = re.search(r"\{.*\}", txt, re.S)
+            idx = json.loads(m.group(0)).get("index") if m else None
+            out.append(roster[int(idx) - 1] if isinstance(idx, int) and 1 <= idx <= len(roster) else None)
+        except Exception:  # noqa: BLE001
+            out.append(None)
+    return out
+
+
 # ---------------------------------------------------------------- قراءة الأوراق
 def _notes_for(res: Dict, mcq: List[Dict], name_note: str, has_essay: bool) -> List[str]:
     notes: List[str] = []
@@ -153,9 +255,7 @@ def _notes_for(res: Dict, mcq: List[Dict], name_note: str, has_essay: bool) -> L
     if not ans:
         notes.append("تعذرت قراءة التظليل؛ أدخلي الإجابات يدويًا")
         return notes
-    if res.get("method") == "density":
-        notes.append("قراءة تقريبية (لم تُكتشف شبكة الدوائر) – راجعي كل الإجابات")
-    elif res.get("rows", 0) and res["rows"] < len(mcq):
+    if res.get("rows", 0) and res["rows"] < len(mcq):
         notes.append(f"اكتُشف {res['rows']} صفًا فقط من {len(mcq)} – راجعي الأسئلة الناقصة")
     blank = [str(mcq[j]["q"]) for j, a in enumerate(ans[: len(mcq)]) if a["state"] == "blank"]
     multi = [str(mcq[j]["q"]) for j, a in enumerate(ans[: len(mcq)]) if a["state"] == "multi"]
@@ -176,6 +276,8 @@ def read_papers(
     roster: List[str],
     rtl: bool = True,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    use_claude_names: bool = False,
+    results_out: Optional[List[Dict]] = None,
 ) -> Tuple[pd.DataFrame, List]:
     mcq = [k for k in key if not k["essay"]]
     has_essay = any(k["essay"] for k in key)
@@ -188,6 +290,8 @@ def read_papers(
             res = omr.read_sheet(omr.load_image(path), num_questions=max(len(mcq), 1), rtl=rtl)
         except Exception:
             res = {"ok": False, "answers": [], "name_strip": None}
+        if results_out is not None:
+            results_out.append({k: v for k, v in res.items() if k not in ("name_strip",)})
 
         strip = res.get("name_strip")
         if strip is None:
@@ -228,6 +332,15 @@ def read_papers(
         strips.append(strip)
     if on_progress:
         on_progress(n, n)
+    if use_claude_names and claude_available():
+        todo = [i for i, r in enumerate(rows) if r["الاسم"] == UNMATCHED]
+        got = claude_match_names([strips[i] for i in todo], roster)
+        used = {r["الاسم"] for r in rows if r["الاسم"] != UNMATCHED}
+        for i, nm in zip(todo, got):
+            if nm and nm not in used:
+                rows[i]["الاسم"] = nm
+                used.add(nm)
+                rows[i]["ملاحظات"] = "الاسم قُرئ بالذكاء الاصطناعي – تأكدي منه؛ " + rows[i]["ملاحظات"]
     return pd.DataFrame(rows), strips
 
 

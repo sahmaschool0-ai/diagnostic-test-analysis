@@ -188,8 +188,15 @@ key_ed = st.data_editor(
     column_config={"المهارة": st.column_config.TextColumn("المهارة", required=False)},
     **wide(st.data_editor),
 )
+model_first = st.checkbox(
+    "أول ورقة في ملف الأوراق هي «نموذج المعلمة» (مظللة بالإجابات الصحيحة) – خذي الإجابات الصحيحة منها",
+    value=False,
+    help="يُقرأ نموذج الإجابة من تظليل الورقة الأولى ويُملأ عمود «الإجابة»، ولا تُحتسب الورقة الأولى طالبة.",
+)
 key = P.key_list(key_ed)
 problems = P.key_problems(key)
+if model_first:
+    problems = [x for x in problems if not x.startswith("أسئلة بلا إجابة")]
 for pr in problems:
     st.error(pr)
 
@@ -200,6 +207,9 @@ papers_up = c[0].file_uploader(
     "ملف PDF لأوراق الاختبار (أو صور)", type=["pdf", "png", "jpg", "jpeg"],
     accept_multiple_files=True, key="papers_up",
 )
+use_ai = False
+if P.claude_available():
+    use_ai = st.checkbox("قراءة الأسماء المكتوبة بخط اليد بالذكاء الاصطناعي (Claude) ومطابقتها بالكشف", value=True)
 ppp = c[1].number_input("عدد صفحات الورقة الواحدة", min_value=1, max_value=6, value=1)
 orient = c[2].selectbox("ترتيب الخيارات في ورقة الإجابة", ORIENT)
 rtl = orient == ORIENT[0]
@@ -207,6 +217,7 @@ rtl = orient == ORIENT[0]
 can_read = bool(papers_up) and bool(names) and bool(key) and not problems
 if papers_up and not names:
     st.info("أضيفي كشف الأسماء أولًا.")
+rerun = False
 if st.button("قراءة الأوراق وتصحيحها", type="primary", disabled=not can_read):
     tmp = []
     try:
@@ -216,24 +227,47 @@ if st.button("قراءة الأوراق وتصحيحها", type="primary", disab
                 p = P.save_upload(u, tmp)
                 pages += P.pdf_pages(p, tmp) if p.lower().endswith(".pdf") else [p]
         sheets = pages[:: int(ppp)]
+        ss.read_notes = []
+        use_key = key
+        if model_first:
+            use_key, knotes = P.key_from_model_sheet(sheets[0], key, rtl=rtl)
+            sheets = sheets[1:]
+            ss.read_notes = knotes
+            ss.key_df = pd.DataFrame(
+                [[k["q"], k["answer"], k["marks"], k["skill"]] for k in use_key], columns=KCOLS
+            )
+            ss.key_ver = ss.get("key_ver", 0) + 1
+            if P.key_problems(use_key):
+                raise RuntimeError("لم تُستخرج كل إجابات النموذج من الورقة الأولى؛ أكملي عمود «الإجابة» يدويًا ثم أعيدي القراءة.")
         bar = st.progress(0.0, text="قراءة الأوراق…")
 
         def on_progress(i: int, n: int) -> None:
             bar.progress(min(i / max(n, 1), 1.0), text=f"معالجة الورقة {min(i + 1, n)} من {n}")
 
-        df, strips = P.read_papers(sheets, key, names, rtl=rtl, on_progress=on_progress)
+        results: list = []
+        df, strips = P.read_papers(
+            sheets, use_key, names, rtl=rtl, on_progress=on_progress,
+            use_claude_names=use_ai, results_out=results,
+        )
+        ss.read_notes = ss.get("read_notes", []) + P.key_conflicts(use_key, results)
         bar.empty()
         ss.review_df, ss.strips = df, strips
+        ss.read_notes = ss.get("read_notes", [])
         ss.review_ver = ss.get("review_ver", 0) + 1
         ss.pop("out", None)
+        rerun = model_first
     except Exception as ex:  # noqa: BLE001
         st.error(f"تعذرت معالجة الأوراق: {ex}")
     finally:
         P.cleanup(tmp)
+    if rerun:
+        st.rerun()
 
 # ------------------------------------------------------------------ ٥. المراجعة
 if "review_df" in ss:
     st.subheader("٥. مراجعة النتائج والتصحيح")
+    for nt in ss.get("read_notes", []):
+        st.warning(nt)
     with st.expander("معاينة خانات الأسماء في الأوراق", expanded=False):
         cols = st.columns(2)
         for i, im in enumerate(ss.strips):

@@ -197,6 +197,39 @@ def suggest_actions(st, gender):
     return actions or ["الاستمرار في تعزيز المهارات المتقنة بأنشطة إثرائية وتطبيقات متنوعة."]
 
 
+
+def _svg_bars(vals, labels, colors, ymax, width_mm, ch_mm, thresh=None, val_txt=None, val_cols=None):
+    """عمودي بسيط بـ SVG (يعمل في كل إصدارات WeasyPrint والمتصفحات)."""
+    n = max(len(vals), 1)
+    lab_h = 0.0
+    top = 4.5
+    plot_h = ch_mm - top
+    total_h = ch_mm + lab_h
+    slot = width_mm / n
+    bw = slot * 0.62
+    o = [f"<svg xmlns='http://www.w3.org/2000/svg' width='{width_mm:.1f}mm' height='{total_h:.1f}mm' "
+         f"viewBox='0 0 {width_mm:.2f} {total_h:.2f}' style='display:block'>"]
+    o.append(f"<line x1='0' y1='{ch_mm:.2f}' x2='{width_mm:.2f}' y2='{ch_mm:.2f}' stroke='#889690' stroke-width='0.3'/>")
+    for i, v in enumerate(vals):
+        # الأعمدة من اليمين لليسار (RTL)
+        cx = width_mm - slot * (i + 0.5)
+        h = max(v / ymax * plot_h, 0.3) if ymax else 0.3
+        col = colors[i]
+        o.append(f"<rect x='{cx - bw / 2:.2f}' y='{ch_mm - h:.2f}' width='{bw:.2f}' height='{h:.2f}' fill='{col}'/>")
+        t = val_txt[i] if val_txt else str(v)
+        vc = val_cols[i] if val_cols else "#1a2421"
+        o.append(f"<text x='{cx:.2f}' y='{ch_mm - h - 0.8:.2f}' font-size='2.5' font-weight='bold' text-anchor='middle' "
+                 f"fill='{vc}' font-family='Times New Roman, Amiri, serif'>{e(t)}</text>")
+    if thresh is not None:
+        y = ch_mm - thresh / ymax * plot_h
+        o.append(f"<line x1='0' y1='{y:.2f}' x2='{width_mm:.2f}' y2='{y:.2f}' stroke='#7a8882' stroke-width='0.3' stroke-dasharray='1.2 0.8'/>")
+    o.append("</svg>")
+    o.append(f"<table class='vlab' style='width:{width_mm:.1f}mm'><tr>")
+    for lines in labels:
+        o.append("<td>" + "<br>".join(e(x) for x in lines) + "</td>")
+    o.append("</tr></table>")
+    return "".join(o)
+
 CSS_TEMPLATE = """
 @page {
   size: A4;
@@ -241,6 +274,8 @@ table { font-size: inherit; }
 .vcol { flex: 1; min-width: 0; height: @CH@mm; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
 .vval { font-size: 7.2pt; font-weight: 700; margin-bottom: 0.5mm; }
 .vbar { width: 72%; border-radius: 0.6mm 0.6mm 0 0; }
+.vlab { table-layout: fixed; border-collapse: collapse; direction: rtl; margin-top: 0.6mm; }
+.vlab td { text-align: center; vertical-align: top; font-size: 7pt; line-height: 1.15; color: #2b3833; padding: 0 0.3mm; word-break: break-word; }
 .vlabels { display: flex; padding: 0.7mm 1mm 0; }
 .vlabels div { flex: 1; min-width: 0; text-align: center; font-size: 7pt; line-height: 1.15; color: #2b3833; }
 .legend-note { text-align: center; font-size: 7.6pt; color: #4c5b55; margin-top: 1mm; }
@@ -272,7 +307,7 @@ def _css_str(s: str) -> str:
 
 
 def _css(doc_title: str, s1: float) -> str:
-    ch = round(36.0 * s1, 1)            # ارتفاع منطقة الرسم (مم)
+    ch = round(52.0 * s1, 1)            # ارتفاع منطقة الرسم (مم)
     bar_max = ch - 5.5                  # أعلى عمود = 100% (يترك مكانًا لرقم النسبة)
     return (
         CSS_TEMPLATE.replace("@FOOT@", _css_str(doc_title))
@@ -292,8 +327,7 @@ def _html(meta, st, actions, f2, s1=1.0):
     header_left = f"{meta['sem']} {year}"
     doc_title = f"تقرير تحليل نتائج {meta['ttype']} – {meta['subject']} – الصف {grade_full} – {year}"
 
-    ch = 36.0 * s1
-    bar_max = ch - 5.5
+    ch = 52.0 * s1
 
     h = [f"<html><head><meta charset='utf-8'><style>{_css(doc_title, s1)}</style></head><body>"]
 
@@ -333,36 +367,29 @@ def _html(meta, st, actions, f2, s1=1.0):
         "ممتاز": "#4f86c6", "جيد جدًا": "#6ba3d6", "جيد": "#89bce3",
         "مقبول": "#a9d0eb", "دعم": "#e57373",
     }
-    h.append(f"<div class='panel dist-box'><div class='panel-title'>توزيع {w['students']} حسب التقدير</div><div class='vchart'>")
-    for d in st["dist"]:
-        bar_mm = max(d["n"] / dmax * bar_max, 0.6)
-        h.append(
-            "<div class='vcol'>"
-            f"<div class='vval'>{d['n']}</div>"
-            f"<div class='vbar' style='height:{bar_mm:.2f}mm;background:{dist_colors.get(d['g'], '#4f86c6')}'></div>"
-            "</div>"
-        )
-    h.append("</div><div class='vlabels'>")
-    for d in st["dist"]:
-        lbl_g = w["support_label"] if d["g"] == "دعم" else d["g"]
-        h.append(f"<div>{e(lbl_g)}</div>")
-    h.append("</div></div>")
+    page_w = 210 - 17.0
+    dist_w = 50 - 2 * 2.2 - 0.4
+    q_w = page_w - 50 - 2 - 2 * 2.2 - 0.4
+    dvals = [d["n"] for d in st["dist"]]
+    h.append(f"<div class='panel dist-box'><div class='panel-title'>توزيع {w['students']} حسب التقدير</div>")
+    h.append(_svg_bars(
+        dvals,
+        [[(w["support_label"] if d["g"] == "دعم" else d["g"])] for d in st["dist"]],
+        [dist_colors.get(d["g"], "#4f86c6") for d in st["dist"]],
+        dmax, dist_w, ch,
+    ))
+    h.append("</div>")
 
-    h.append("<div class='panel q-box'><div class='panel-title'>نسبة الإجابة الصحيحة لكل سؤال</div><div class='vchart'>")
-    h.append("<div class='threshold-line'></div>")
-    for q in st["qs"]:
-        qp = max(0.0, min(q["pct"], 100.0))
-        bar_col = "#4f86c6" if qp >= 50.0 else "#e57373"
-        h.append(
-            "<div class='vcol'>"
-            f"<div class='vval' style='color:{bar_col}'>{pct_round(qp)}%</div>"
-            f"<div class='vbar' style='height:{max(qp / 100.0 * bar_max, 0.6):.2f}mm;background:{bar_col}'></div>"
-            "</div>"
-        )
-    h.append("</div><div class='vlabels'>")
-    for q in st["qs"]:
-        h.append(f"<div>س{e(q['q'])}<br>{e(q['short_label'])}</div>")
-    h.append("</div><div class='legend-note'>الأحمر: أقل من 50% — الأزرق: 50% فأكثر (الخط المتقطع: 50%)</div></div>")
+    qvals = [max(0.0, min(q["pct"], 100.0)) for q in st["qs"]]
+    qcols = ["#4f86c6" if v >= 50.0 else "#e57373" for v in qvals]
+    h.append("<div class='panel q-box'><div class='panel-title'>نسبة الإجابة الصحيحة لكل سؤال</div>")
+    h.append(_svg_bars(
+        qvals,
+        [[f"س{q['q']}"] + ([q["short_label"]] if q["short_label"] else []) for q in st["qs"]],
+        qcols, 100.0, q_w, ch, thresh=50.0,
+        val_txt=[f"{pct_round(v)}%" for v in qvals], val_cols=qcols,
+    ))
+    h.append("<div class='legend-note'>الأحمر: أقل من 50% — الأزرق: 50% فأكثر (الخط المتقطع: 50%)</div></div>")
     h.append("</div>")
 
     h.append("<div class='panel'><div class='panel-title'>الإجراءات المقترحة</div><ol class='actions-list'>")
@@ -384,21 +411,15 @@ def _html(meta, st, actions, f2, s1=1.0):
         "<th>الأسئلة الخاطئة</th><th>التقدير</th><th>المتابعة</th>"
         "</tr></thead><tbody>"
     )
-    for idx_r, r in enumerate(st["rows"], 1):
-        if r["absent"]:
-            h.append(
-                f"<tr><td>{idx_r}</td><td class='nm'>{e(r['name'])}</td>"
-                f"<td>—</td><td>—</td><td>—</td><td>{w['absent']}</td><td>—</td></tr>"
-            )
-        else:
-            row_cls = " class='low-row'" if r["pct"] < 50 else ""
-            wrong_str = "، ".join(r["wrong_qs"]) if r["wrong_qs"] else "لا يوجد"
-            disp_grade = w["support_label"] if r["grade"] == "دعم" else r["grade"]
-            h.append(
-                f"<tr{row_cls}><td>{idx_r}</td><td class='nm'>{e(r['name'])}</td>"
-                f"<td>{num(r['sum'])}/{num(st['max'])}</td><td>{pct_round(r['pct'])}%</td>"
-                f"<td>{e(wrong_str)}</td><td>{e(disp_grade)}</td><td>{e(r['followup'])}</td></tr>"
-            )
+    for idx_r, r in enumerate(st["T"], 1):
+        row_cls = " class='low-row'" if r["pct"] < 50 else ""
+        wrong_str = "، ".join(r["wrong_qs"]) if r["wrong_qs"] else "لا يوجد"
+        disp_grade = w["support_label"] if r["grade"] == "دعم" else r["grade"]
+        h.append(
+            f"<tr{row_cls}><td>{idx_r}</td><td class='nm'>{e(r['name'])}</td>"
+            f"<td>{num(r['sum'])}/{num(st['max'])}</td><td>{pct_round(r['pct'])}%</td>"
+            f"<td>{e(wrong_str)}</td><td>{e(disp_grade)}</td><td>{e(r['followup'])}</td></tr>"
+        )
     h.append("</tbody></table>")
 
     h.append("<div class='p2-title' style='font-size:1.1em;margin-top:1.5mm'>مجموعات الدعم حسب المهارة</div>")

@@ -85,9 +85,14 @@ def _cluster(vals, tol):
     return groups
 
 
-def find_grid(img, rtl: bool = True):
+def find_grid(img, rtl: bool = True, num_questions: int = 0):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     cs = _circles(gray)
+    if len(cs) < 6:
+        return None
+    # حجم دائرة التظليل الواقعي: نصف قطرها 1.1%–3.2% من عرض الصفحة (يستبعد حروف النص الصغيرة)
+    wpx = gray.shape[1]
+    cs = [c for c in cs if 0.011 * wpx <= c[2] <= 0.032 * wpx]
     if len(cs) < 6:
         return None
     r_med = float(np.median([c[2] for c in cs]))
@@ -129,7 +134,8 @@ def find_grid(img, rtl: bool = True):
             pts = [c for c in sel if min(abs(c[0] - x) for x in cand_x) <= 0.9 * r]
             rows = _cluster([c[1] for c in pts], 0.95 * r)
             rows = [g for g in rows if len(g) >= 2]
-            score = len(rows) * len(run)
+            nr = min(len(rows), num_questions) if num_questions else len(rows)
+            score = nr * len(run) + 0.01 * len(pts)
             if len(rows) >= 2 and (best is None or score > best[0]):
                 best = (score, cand_x, [float(np.median(g)) for g in rows], r)
     if best is None:
@@ -146,6 +152,31 @@ def find_grid(img, rtl: bool = True):
                 filled.append(filled[-1] + (y - filled[-1]) / (k - t + 1))
             filled.append(y)
         row_ys = filled
+    if num_questions and len(row_ys) > num_questions:
+        row_ys = _best_rows(row_ys, num_questions)
+    # أكمل الأعمدة: قد يُفوَّت عمود أطرافي (D مثلًا) فيدخل عمود أرقام الأسئلة ①② بدلًا منه
+    cand_x = sorted(cand_x)
+    if len(cand_x) >= 2:
+        d = float(np.median(np.diff(cand_x)))
+        allc = cs  # كل الدوائر بالحجم المقبول (الدائرة الفارغة الملاصقة لخطوط الجدول قد تُقرأ بنصف قطر أصغر)
+        y_lo, y_hi = min(row_ys) - r, max(row_ys) + r
+        def col_hits(x):
+            return sum(1 for c in allc if abs(c[0] - x) <= 0.45 * d and y_lo <= c[1] <= y_hi)
+        need = max(2, len(row_ys) // 3)
+        for _ in range(2):
+            if len(cand_x) >= 5:
+                break
+            left, right = cand_x[0] - d, cand_x[-1] + d
+            hl, hr = col_hits(left), col_hits(right)
+            if hl >= need and hl >= hr:
+                cand_x = [left] + cand_x
+            elif hr >= need:
+                cand_x = cand_x + [right]
+            else:
+                break
+    # خمسة أعمدة = 4 خيارات + عمود رقم السؤال (يمينًا في الورقة العربية، يسارًا في غيرها)
+    if len(cand_x) >= 5:
+        cand_x = cand_x[:4] if rtl else cand_x[-4:]
     bubble_x = cand_x[:4]
     order = sorted(bubble_x)
     # rtl=True: الورقة عربية وA في أقصى اليمين؛ وإلا A في أقصى اليسار
@@ -154,63 +185,17 @@ def find_grid(img, rtl: bool = True):
     return {"rows": rows, "r": r, "pitch": (order[3] - order[0]) / 3}
 
 
-def _scan_choice_rows_by_density(img, num_questions: int = 10, rtl: bool = True) -> List[Dict[str, str]]:
-    h, w = img.shape[:2]
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-    enh = clahe.apply(gray)
-
-    y_start = int(h * 0.22)
-    y_end = int(h * 0.95)
-    if y_end <= y_start:
-        return []
-
-    band = enh[y_start:y_end, int(w * 0.05) : int(w * 0.95)]
-    if band.size == 0:
-        return []
-
-    _, dark = cv2.threshold(band, 130, 255, cv2.THRESH_BINARY_INV)
-    row_profile = (dark > 0).mean(axis=1)
-    kernel = np.ones(15, dtype=float) / 15.0
-    smooth = np.convolve(row_profile, kernel, mode="same")
-
-    row_h = max(band.shape[0] // max(num_questions, 1), 1)
-    answers: List[Dict[str, str]] = []
-
-    for q_idx in range(num_questions):
-        ya = q_idx * row_h
-        yb = min((q_idx + 1) * row_h, band.shape[0])
-        if yb - ya < 8:
-            answers.append({"choice": "", "state": "blank"})
-            continue
-
-        if smooth[ya:yb].max() < 0.015:
-            answers.append({"choice": "", "state": "blank"})
-            continue
-
-        seg_w = band.shape[1] // 4
-        densities = []
-        for c_i in range(4):
-            xa = c_i * seg_w
-            xb = (c_i + 1) * seg_w if c_i < 3 else band.shape[1]
-            cell = dark[ya:yb, xa:xb]
-            densities.append(float((cell > 0).mean()) if cell.size else 0.0)
-
-        if rtl:
-            densities = densities[::-1]  # أول عمود من اليمين هو A
-        best_i = int(np.argmax(densities))
-        top_v = densities[best_i]
-        sorted_v = sorted(densities, reverse=True)
-        sec_v = sorted_v[1] if len(sorted_v) > 1 else 0.0
-
-        if top_v < 0.02:
-            answers.append({"choice": "", "state": "blank"})
-        elif top_v - sec_v < 0.008 and sec_v > 0.025:
-            answers.append({"choice": "", "state": "multi"})
-        else:
-            answers.append({"choice": CHOICES[best_i], "state": "ok"})
-
-    return answers
+def _best_rows(row_ys, n):
+    """يختار n صفًا متتالية بأكثر خطوة انتظامًا (يستبعد صف رؤوس الأعمدة D C B A الذي قد يُقرأ دوائر)."""
+    ys = list(row_ys)
+    pitch = float(np.median(np.diff(ys)))
+    best, best_err = ys[:n], None
+    for i in range(0, len(ys) - n + 1):
+        win = ys[i:i + n]
+        err = float(np.sum(np.abs(np.diff(win) - pitch)))
+        if best_err is None or err < best_err - 1e-6:
+            best, best_err = win, err
+    return best
 
 
 def _safe_strip(img, y0: int, y1: int):
@@ -224,10 +209,10 @@ def _safe_strip(img, y0: int, y1: int):
     return np.ascontiguousarray(strip)
 
 
-def read_sheet(img, num_questions: int = 10, rtl: bool = True):
+def read_sheet(img, num_questions: int = 10, rtl: bool = True, template=None):
     """يقرأ ورقة واحدة.
 
-    يرجع: ok، method ("grid" أو "density")، answers (قائمة {choice,state})،
+    يرجع: ok، method ("grid" أو "none")، answers (قائمة {choice,state})،
     name_strip، rows (عدد الصفوف المكتشفة في الشبكة).
     state: ok / blank / multi.
     """
@@ -235,55 +220,48 @@ def read_sheet(img, num_questions: int = 10, rtl: bool = True):
     h_img, w_img = img.shape[:2]
     default_strip = _safe_strip(img, 0, int(h_img * 0.25))
 
-    grid = find_grid(img, rtl=rtl)
+    grid = template if template is not None else find_grid(img, rtl=rtl, num_questions=num_questions)
     if grid is None:
-        fb_answers = _scan_choice_rows_by_density(img, num_questions=max(num_questions, 1), rtl=rtl)
-        has_any = any(a.get("choice") for a in fb_answers)
+        # لا قراءة تخمينية: الاحتياطي بالكثافة كان يعطي إجابات عشوائية، فنُرجع «تعذرت» والمعلمة تُدخل يدويًا
         return {
-            "ok": has_any,
-            "method": "density",
-            "error": "قراءة تقريبية بكثافة التظليل (لم تُكتشف شبكة الدوائر)" if has_any else "لم يُعثر على تظليل واضح.",
-            "answers": fb_answers,
+            "ok": False,
+            "method": "none",
+            "error": "لم تُكتشف شبكة الدوائر في هذه الورقة.",
+            "answers": [],
             "name_strip": default_strip,
             "rows": 0,
         }
 
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     r = grid["r"]
     ys = [row[0][1] for row in grid["rows"]]
-    x0 = int(max(0, min(p[0] for row in grid["rows"] for p in row) - 2 * r))
-    x1 = int(min(gray.shape[1], max(p[0] for row in grid["rows"] for p in row) + 2 * r))
-    y0 = int(max(0, min(ys) - 2 * r))
-    y1 = int(min(gray.shape[0], max(ys) + 2 * r))
-    region = gray[y0:y1, x0:x1]
-    thr, _ = cv2.threshold(region, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    thr = min(thr, 180)
+    # الحبر = أغمق قناة لونية: يُحتسب التظليل بأي لون (أسود/أزرق/أحمر/رصاص)
+    ink = (255 - img.min(axis=2)).astype(np.float32)
+    H, W = ink.shape
+    rad = 0.55 * r
+    yy, xx = np.mgrid[-int(rad):int(rad) + 1, -int(rad):int(rad) + 1]
+    disc = (yy ** 2 + xx ** 2) <= rad * rad
 
-    bb, gg, rr_ = [img[:, :, i].astype(np.int16) for i in range(3)]
-    red = (rr_ - gg > 55) & (rr_ - bb > 45)  # تجاهل علامات القلم الأحمر
-    dark = ((gray < thr) & ~red).astype(np.uint8)
-    yy, xx = np.ogrid[: gray.shape[0], : gray.shape[1]]
+    def fill(cx, cy):
+        x0, y0 = int(round(cx)) - int(rad), int(round(cy)) - int(rad)
+        if x0 < 0 or y0 < 0 or x0 + disc.shape[1] > W or y0 + disc.shape[0] > H:
+            return 0.0
+        return float(ink[y0:y0 + disc.shape[0], x0:x0 + disc.shape[1]][disc].mean())
 
-    answers, ratios = [], []
-    for row in grid["rows"]:
-        vals = []
-        for (cx, cy) in row:
-            rad = 0.60 * r
-            ya, yb = int(cy - rad), int(cy + rad) + 1
-            xa, xb = int(cx - rad), int(cx + rad) + 1
-            sub = dark[max(ya, 0) : yb, max(xa, 0) : xb]
-            m = (
-                (yy[max(ya, 0) : yb] - cy) ** 2 + (xx[:, max(xa, 0) : xb] - cx) ** 2
-            ) <= rad * rad
-            vals.append(float(sub[m].mean()) if m.any() else 0.0)
-        ratios.append(vals)
-        srt = sorted(range(4), key=lambda k: -vals[k])
-        top, sec = vals[srt[0]], vals[srt[1]]
-        if top < 0.22:
+    ratios = [[fill(cx, cy) for (cx, cy) in row] for row in grid["rows"]]
+    flat = sorted(v for row in ratios for v in row)
+    empty = float(np.median(flat[: max(1, len(flat) // 2)]))   # مستوى الدائرة الفارغة في هذه الورقة
+    top_all = float(np.percentile(flat, 95))
+    span = max(top_all - empty, 1.0)
+    answers = []
+    for vals in ratios:
+        lv = [(v - empty) / span for v in vals]          # 0 = فارغة، 1 = مظللة بالكامل
+        srt = sorted(range(4), key=lambda k: -lv[k])
+        top = lv[srt[0]]
+        picks = [k for k in range(4) if lv[k] >= max(0.38, 0.55 * top)]
+        if top < 0.30:
             answers.append({"choice": "", "state": "blank"})
-        elif sec >= 0.42 and (top - sec) < 0.12:
-            picks = [CHOICES[k] for k in range(4) if vals[k] >= 0.42]
-            answers.append({"choice": "".join(picks), "state": "multi"})
+        elif len(picks) > 1:
+            answers.append({"choice": "".join(CHOICES[k] for k in sorted(picks)), "state": "multi"})
         else:
             answers.append({"choice": CHOICES[srt[0]], "state": "ok"})
 

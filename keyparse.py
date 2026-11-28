@@ -15,7 +15,8 @@ def clean_skill(text: str) -> str:
         return ""
     if ":" in t or "：" in t:
         parts = [p.strip() for p in re.split(r"[:：]", t) if p.strip()]
-        if len(parts) >= 2 and len(parts[-1]) >= 3:
+        # تُحذف البادئة فقط إن كانت وسمًا مثل «المهارة:» وليست جزءًا من الاسم (Future: will)
+        if len(parts) >= 2 and re.search(r"مهار|skill", parts[0], re.I) and len(parts[-1]) >= 3:
             t = parts[-1]
     return t.strip(" .،-–|")
 
@@ -153,6 +154,26 @@ def _prep_cell(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int, scale: floa
     return cv2.copyMakeBorder(c, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
 
 
+def _read_letter(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> str:
+    """يقرأ حرف الإجابة A-D من خلية بتصويت عدة محاولات (قياسات وحواف وأنماط مختلفة)."""
+    from collections import Counter
+
+    votes: Counter = Counter()
+    for scale in (2.0, 3.0, 4.0):
+        for pad in (4, 10, 16):
+            im = _prep_cell(gray, x0, x1, y0, y1, scale=scale, pad=pad)
+            if im is None:
+                continue
+            for psm in ("10", "7", "13"):
+                try:
+                    t = re.sub(r"[^A-D]", "", _ocr(im, "eng", f"--psm {psm} -c tessedit_char_whitelist=ABCD").upper())
+                except Exception:
+                    t = ""
+                if t and len(set(t)) == 1:
+                    votes[t[0]] += 1
+    return votes.most_common(1)[0][0] if votes else ""
+
+
 def _skill_text_bilingual(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> str:
     candidates: List[str] = []
     for scale in (2.5, 3.0):
@@ -171,11 +192,16 @@ def _skill_text_bilingual(gray: np.ndarray, x0: int, x1: int, y0: int, y1: int) 
     if not candidates:
         return ""
 
+    from collections import Counter
+
+    votes = Counter(c.lower() for c in candidates)
+
     def score_text(s: str) -> float:
         tokens = re.findall(r"[A-Za-z\u0600-\u06FF]+", s)
         valid = sum(len(tok) for tok in tokens if len(tok) >= 2)
         noise = sum(1 for tok in tokens if len(tok) == 1 and tok.lower() not in ("a", "i", "و"))
-        return valid - (3.0 * noise)
+        # النص المتفق عليه بين عدة محاولات أولى من نص أطول لكنه فريد (غالبًا ضجيج)
+        return 6.0 * votes[s.lower()] + valid - (3.0 * noise)
 
     return max(candidates, key=score_text)
 
@@ -201,6 +227,12 @@ def parse_image(pil_img: Image.Image) -> List[Dict[str, object]]:
 
     idx = _map_columns(headers)
     first_row = 1
+    if "q" in idx and "a" not in idx:
+        # رأس عمود الإجابة غير مقروء: هو العمود المجاور لعمود رقم السؤال وليس عمود المهارة
+        for cand in (idx["q"] - 1, idx["q"] + 1):
+            if 0 <= cand < ncol and cand not in idx.values():
+                idx["a"] = cand
+                break
     if "q" not in idx:
         idx = {"q": ncol - 1, "a": ncol - 2, "s": ncol - 3}
         first_row = 0
@@ -217,8 +249,7 @@ def parse_image(pil_img: Image.Image) -> List[Dict[str, object]]:
             if col_key in ("q", "m"):
                 row[col_i] = _ocr(im, "eng", "--psm 7 -c tessedit_char_whitelist=0123456789")
             elif col_key == "a":
-                txt = _ocr(im, "eng", "--psm 10 -c tessedit_char_whitelist=ABCD")
-                row[col_i] = txt or _ocr(im, "ara+eng", "--psm 7")
+                row[col_i] = _read_letter(gray, xs[col_i], xs[col_i + 1], ys[r], ys[r + 1])
             elif col_key == "s":
                 row[col_i] = _skill_text_bilingual(gray, xs[col_i], xs[col_i + 1], ys[r], ys[r + 1])
         rows_data.append(row)

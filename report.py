@@ -286,7 +286,7 @@ table { font-size: inherit; }
 .p2-title { text-align: center; font-size: 12pt; font-weight: 700; margin: 0 0 1mm; }
 .p2-sub { text-align: center; font-size: 8pt; color: #4f5e58; margin-bottom: 1.5mm; }
 table.res-tbl { width: 100%; border-collapse: collapse; margin-bottom: 2mm; }
-table.res-tbl th, table.res-tbl td { border: 0.6pt solid #9aa8a2; padding: 0.8mm 1.2mm; text-align: center; }
+table.res-tbl th, table.res-tbl td { border: 0.6pt solid #9aa8a2; padding: @PAD@mm 1.2mm; text-align: center; }
 table.res-tbl th { background: #eef3f1; font-weight: 700; }
 table.res-tbl td.nm { text-align: right; }
 table.res-tbl tr.low-row td { background: #fbe4ea; }
@@ -311,6 +311,7 @@ def _css(doc_title: str, s1: float) -> str:
     bar_max = ch - 5.5                  # أعلى عمود = 100% (يترك مكانًا لرقم النسبة)
     return (
         CSS_TEMPLATE.replace("@FOOT@", _css_str(doc_title))
+        .replace("@PAD@", "0.8" if s1 >= 0.9 else "0.45")
         .replace("@F_SKILL@", f"{8.8 * s1:.1f}")
         .replace("@F_ACT@", f"{9.0 * s1:.1f}")
         .replace("@CH@", f"{ch}")
@@ -441,7 +442,7 @@ def _html(meta, st, actions, f2, s1=1.0):
 
 
 # (تصغير الصفحة الأولى، خط الصفحة الثانية) من الأكبر إلى الأصغر
-_SCALES = [(1.0, 8.5), (1.0, 8.0), (0.95, 7.5), (0.9, 7.0), (0.85, 6.5)]
+_SCALES = [(1.0, 8.5), (1.0, 8.0), (0.95, 7.5), (0.9, 7.0), (0.85, 6.5), (0.8, 6.0), (0.75, 5.6)]
 
 
 def build_pdf(meta, st, actions):

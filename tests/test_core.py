@@ -62,3 +62,9 @@ def test_vision_provider_and_names(monkeypatch):
     monkeypatch.setattr(vision, "ask_json", lambda img, prompt, mime="image/png": {"index": 2})
     import numpy as np
     assert P.claude_match_names([np.zeros((10, 10, 3), dtype="uint8"), None], ["أ ب ج", "د هـ و"]) == ["د هـ و", None]
+
+
+def test_clean_skill_keeps_english_colon_and_strips_label():
+    import keyparse as K
+    assert K.clean_skill("Future: will") == "Future: will"
+    assert K.clean_skill("المهارة: الماضي البسيط") == "الماضي البسيط"

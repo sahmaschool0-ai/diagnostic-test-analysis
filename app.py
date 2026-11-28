@@ -8,6 +8,7 @@ import streamlit as st
 
 import names as N
 import vision
+import xlsx_io as XI
 import pipeline as P
 import keyparse
 import report as R
@@ -216,95 +217,118 @@ key_ed = st.data_editor(
     column_config={"المهارة": st.column_config.TextColumn("المهارة", required=False)},
     **wide(st.data_editor),
 )
-_has_answers = any(str(x or "").strip() for x in key_ed["الإجابة"].tolist())
-model_first = st.checkbox(
-    "أول ورقة في ملف الأوراق هي «نموذج المعلمة» (مظللة بالإجابات الصحيحة) – خذي الإجابات الصحيحة منها",
-    value=not _has_answers,
-    key=f"model_first_{ss.get('key_ver', 0)}_{int(_has_answers)}",
-    help="يُقرأ نموذج الإجابة من تظليل الورقة الأولى ويُملأ عمود «الإجابة»، ولا تُحتسب الورقة الأولى طالبة.",
-)
 key = P.key_list(key_ed)
 problems = P.key_problems(key)
-if model_first:
-    problems = [x for x in problems if not x.startswith("أسئلة بلا إجابة")]
-elif any(x.startswith("أسئلة بلا إجابة") for x in problems):
-    st.info("نموذج الإجابة بلا إجابات صحيحة: اكتبيها في الجدول، أو فعّلي الخيار أعلاه ليُقرأ من الورقة الأولى (نموذج المعلمة).")
+_path_b = str(ss.get("path_choice", "")).startswith("ملف")
 for pr in problems:
+    if _path_b and pr.startswith("أسئلة بلا إجابة"):
+        continue  # في مسار Excel تُدخل الدرجة رقمًا إن لم توجد إجابة صحيحة
     st.error(pr)
 
 # ------------------------------------------------------------------ ٤. أوراق الاختبار
-st.subheader("٤. أوراق الاختبار")
-c = st.columns([3, 1, 2])
-papers_up = c[0].file_uploader(
-    "ملف PDF لأوراق الاختبار (أو صور)", type=["pdf", "png", "jpg", "jpeg"],
-    accept_multiple_files=True, key="papers_up",
+st.subheader("٤. إدخال النتائج")
+path = st.radio(
+    "طريقة إدخال نتائج الطالبات",
+    ["قراءة أوراق الاختبار (PDF أو صور)", "ملف Excel (تنزيل نموذج جاهز ثم رفعه معبّأً)"],
+    horizontal=True, key="path_choice",
 )
-use_ai = False
-if P.claude_available():
-    use_ai = st.checkbox(f"قراءة الأسماء المكتوبة بخط اليد بالذكاء الاصطناعي ({vision.provider_label()}) ومطابقتها بالكشف", value=True)
-ppp = c[1].number_input("عدد صفحات الورقة الواحدة", min_value=1, max_value=6, value=1)
-orient = c[2].selectbox("ترتيب الخيارات في ورقة الإجابة", ORIENT)
-rtl = orient == ORIENT[0]
+if path.startswith("قراءة"):
+    c = st.columns([3, 1, 2])
+    papers_up = c[0].file_uploader(
+        "ملف PDF لأوراق الاختبار (أو صور)", type=["pdf", "png", "jpg", "jpeg"],
+        accept_multiple_files=True, key="papers_up",
+    )
+    use_ai = False
+    if P.claude_available():
+        use_ai = st.checkbox(f"قراءة الأسماء المكتوبة بخط اليد بالذكاء الاصطناعي ({vision.provider_label()}) ومطابقتها بالكشف", value=True)
+    ppp = c[1].number_input("عدد صفحات الورقة الواحدة", min_value=1, max_value=6, value=1)
+    orient = c[2].selectbox("ترتيب الخيارات في ورقة الإجابة", ORIENT)
+    rtl = orient == ORIENT[0]
 
-can_read = bool(papers_up) and bool(names) and bool(key) and not problems
-if papers_up and not names:
-    st.info("أضيفي كشف الأسماء أولًا.")
-rerun = False
-if st.button("قراءة الأوراق وتصحيحها", type="primary", disabled=not can_read):
-    tmp = []
-    try:
-        with st.spinner("تجهيز صفحات الاختبار…"):
-            pages: List[str] = []
-            for u in papers_up:
-                p = P.save_upload(u, tmp)
-                pages += P.pdf_pages(p, tmp) if p.lower().endswith(".pdf") else [p]
-        sheets = pages[:: int(ppp)]
-        ss.read_notes = []
-        use_key = key
-        if model_first:
-            use_key, knotes = P.key_from_model_sheet(sheets[0], key, rtl=rtl)
-            sheets = sheets[1:]
-            ss.read_notes = knotes
-            ss.key_df = pd.DataFrame(
-                [[k["q"], k["answer"], k["marks"], k["skill"]] for k in use_key], columns=KCOLS
+    can_read = bool(papers_up) and bool(names) and bool(key) and not problems
+    if papers_up and not names:
+        st.info("أضيفي كشف الأسماء أولًا.")
+    if st.button("قراءة الأوراق وتصحيحها", type="primary", disabled=not can_read):
+        tmp = []
+        try:
+            with st.spinner("تجهيز صفحات الاختبار…"):
+                pages: List[str] = []
+                for u in papers_up:
+                    p = P.save_upload(u, tmp)
+                    pages += P.pdf_pages(p, tmp) if p.lower().endswith(".pdf") else [p]
+            sheets = pages[:: int(ppp)]
+            ss.read_notes = []
+            use_key = key
+            bar = st.progress(0.0, text="قراءة الأوراق…")
+
+            def on_progress(i: int, n: int) -> None:
+                bar.progress(min(i / max(n, 1), 1.0), text=f"معالجة الورقة {min(i + 1, n)} من {n}")
+
+            results: list = []
+            df, strips = P.read_papers(
+                sheets, use_key, names, rtl=rtl, on_progress=on_progress,
+                use_claude_names=use_ai, results_out=results,
             )
-            ss.key_ver = ss.get("key_ver", 0) + 1
-            if P.key_problems(use_key):
-                raise RuntimeError("لم تُستخرج كل إجابات النموذج من الورقة الأولى؛ أكملي عمود «الإجابة» يدويًا ثم أعيدي القراءة.")
-        bar = st.progress(0.0, text="قراءة الأوراق…")
+            ss.read_notes = ss.get("read_notes", []) + P.key_conflicts(use_key, results)
+            bar.empty()
+            ss.review_df, ss.strips = df, strips
+            ss.read_notes = ss.get("read_notes", [])
+            ss.review_ver = ss.get("review_ver", 0) + 1
+            ss.pop("out", None)
+        except Exception as ex:  # noqa: BLE001
+            st.error(f"تعذرت معالجة الأوراق: {ex}")
+        finally:
+            P.cleanup(tmp)
 
-        def on_progress(i: int, n: int) -> None:
-            bar.progress(min(i / max(n, 1), 1.0), text=f"معالجة الورقة {min(i + 1, n)} من {n}")
-
-        results: list = []
-        df, strips = P.read_papers(
-            sheets, use_key, names, rtl=rtl, on_progress=on_progress,
-            use_claude_names=use_ai, results_out=results,
+else:
+    st.caption(
+        "نزّلي النموذج (فيه الأسماء والمهارات والدرجات والإجابات الصحيحة وعمود حضور 1/0)، عبّئي إجابات الطالبات "
+        "أو درجاتهن، ثم ارفعيه ليخرج التقرير دون قراءة ضوئية."
+    )
+    if names and key:
+        meta0 = dict(ttype=ttype, subject=(subj_other.strip() or "المادة") if subject == "أخرى" else subject, grade=grade, stage=stage)
+        st.download_button(
+            "تنزيل نموذج Excel", XI.build_template(names, key, meta0), "نموذج_إدخال_النتائج.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", **wide(st.download_button),
         )
-        ss.read_notes = ss.get("read_notes", []) + P.key_conflicts(use_key, results)
-        bar.empty()
-        ss.review_df, ss.strips = df, strips
-        ss.read_notes = ss.get("read_notes", [])
-        ss.review_ver = ss.get("review_ver", 0) + 1
-        ss.pop("out", None)
-        rerun = model_first
-    except Exception as ex:  # noqa: BLE001
-        st.error(f"تعذرت معالجة الأوراق: {ex}")
-    finally:
-        P.cleanup(tmp)
-    if rerun:
-        st.rerun()
+    else:
+        st.info("أضيفي كشف الأسماء ونموذج الإجابة (المهارات والدرجات) أولًا، ثم نزّلي النموذج.")
+    up_x = st.file_uploader("ارفعي ملف Excel بعد تعبئته", type=["xlsx"], key="xlsx_up")
+    if up_x and ss.get("xlsx_fp") != fingerprint(up_x):
+        try:
+            res = XI.parse_filled(bytes(up_x.getbuffer()))
+        except Exception as ex:  # noqa: BLE001
+            res = dict(errors=[f"تعذرت قراءة الملف: {ex}"])
+        ss.xlsx_fp = fingerprint(up_x)
+        if res["errors"]:
+            for er in res["errors"]:
+                st.error(er)
+        else:
+            ss.names_df = pd.DataFrame({"الاسم": res["names"]}, dtype="str")
+            ss.names_ver = ss.get("names_ver", 0) + 1
+            ss.key_df = pd.DataFrame([[k["q"], k["answer"], k["marks"], k["skill"]] for k in res["key"]], columns=KCOLS)
+            ss.key_ver = ss.get("key_ver", 0) + 1
+            rows = []
+            for i, r in enumerate(res["rows"]):
+                rows.append({"الورقة": i + 1, "الاسم": r["name"], **{f"س{q}": v for q, v in r["answers"].items()}, "ملاحظات": "من ملف Excel"})
+            ss.review_df, ss.strips = pd.DataFrame(rows), [None] * len(rows)
+            ss.read_notes = res["notes"]
+            ss.review_ver = ss.get("review_ver", 0) + 1
+            ss.pop("out", None)
+            st.rerun()
 
 # ------------------------------------------------------------------ ٥. المراجعة
 if "review_df" in ss:
     st.subheader("٥. مراجعة النتائج والتصحيح")
-    for nt in ss.get("read_notes", []):
-        st.warning(nt)
-    with st.expander("معاينة خانات الأسماء في الأوراق", expanded=False):
-        cols = st.columns(2)
-        for i, im in enumerate(ss.strips):
-            if im is not None:
-                cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", **wide(st.image))
+    _notes = ss.get("read_notes", [])
+    if _notes:
+        st.warning("ملاحظات على المدخلات (" + R.ar(len(_notes)) + "):\n\n" + "\n".join(f"- {x}" for x in _notes))
+    if any(im is not None for im in ss.strips):
+        with st.expander("معاينة خانات الأسماء في الأوراق", expanded=False):
+            cols = st.columns(2)
+            for i, im in enumerate(ss.strips):
+                if im is not None:
+                    cols[i % 2].image(im, caption=f"الورقة {R.ar(i + 1)}", **wide(st.image))
 
     df = ss.review_df.copy()
     pending = [i for i in range(len(df)) if df.at[i, "الاسم"] == P.UNMATCHED]

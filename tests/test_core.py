@@ -68,3 +68,30 @@ def test_clean_skill_keeps_english_colon_and_strips_label():
     import keyparse as K
     assert K.clean_skill("Future: will") == "Future: will"
     assert K.clean_skill("المهارة: الماضي البسيط") == "الماضي البسيط"
+
+
+def test_excel_roundtrip(tmp_path):
+    import io
+    from openpyxl import load_workbook
+    import xlsx_io as X
+    key = [dict(q="1", answer="B", essay=False, marks=1.0, skill="س"), dict(q="2", answer="", essay=True, marks=2.0, skill="ص")]
+    names = ["أ ب ج", "د هـ و", "ز ح ط"]
+    wb = load_workbook(io.BytesIO(X.build_template(names, key)))
+    ws = wb[X.SHEET]
+    ws.cell(X.R_FIRST, 4, "b"); ws.cell(X.R_FIRST, 5, 1.5)          # حاضرة: إجابة وحرف صغير ودرجة
+    ws.cell(X.R_FIRST + 1, 3, 0)                                    # غائبة
+    ws.cell(X.R_FIRST + 2, 4, "ب")                                  # حرف عربي
+    buf = io.BytesIO(); wb.save(buf)
+    res = X.parse_filled(buf.getvalue())
+    assert not res["errors"] and res["names"] == names and len(res["rows"]) == 2
+    assert res["rows"][0]["answers"] == {"1": "B", "2": 1.5}
+    assert res["rows"][1]["answers"]["1"] == "B"
+    assert res["key"][1]["answer"] == "مقالي" and res["key"][1]["marks"] == 2.0
+
+
+def test_excel_bad_layout():
+    import io
+    from openpyxl import Workbook
+    import xlsx_io as X
+    b = io.BytesIO(); Workbook().save(b)
+    assert X.parse_filled(b.getvalue())["errors"]

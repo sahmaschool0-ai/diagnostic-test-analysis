@@ -42,3 +42,9 @@ def test_weak_name_ocr_not_linked(monkeypatch):
 def test_paste_names():
     import names as N
     assert N.from_text("الجوري سامي الشمري\nتالا علي الحميد\n") == ["الجوري سامي الشمري", "تالا علي الحميد"]
+
+
+def test_paste_names_slash_and_lines():
+    import names as N
+    got = N.from_text("الجوري سامي الشمري / تالا علي الحميد/ترف عمر الرشيدي\nجود حزام الانسي")
+    assert got == ["الجوري سامي الشمري", "تالا علي الحميد", "ترف عمر الرشيدي", "جود حزام الانسي"]

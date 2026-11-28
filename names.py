@@ -211,7 +211,9 @@ def from_docx(path: str) -> List[str]:
 
 
 def from_text(text: str) -> List[str]:
-    return clean_and_deduplicate_names(str(text or "").splitlines())
+    # الفاصل: سطر لكل اسم، أو العلامة / بين الأسماء (ويمكن الجمع بينهما)
+    parts = re.split(r"[\r\n/\\]+", str(text or ""))
+    return clean_and_deduplicate_names(parts, mode="none")
 
 
 def _deskew_gray(gray: np.ndarray) -> np.ndarray:

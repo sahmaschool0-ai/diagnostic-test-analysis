@@ -146,7 +146,7 @@ if "names_df" not in ss or not isinstance(ss.names_df, pd.DataFrame):
 else:
     ss.names_df = ss.names_df.astype({"الاسم": "str"})
 
-with st.expander("أو الصقي الأسماء هنا (اسم في كل سطر)"):
+with st.expander("أو الصقي الأسماء هنا (سطر لكل اسم، أو افصلي بين الأسماء بعلامة /)"):
     pasted = st.text_area("الأسماء", height=160, key="paste_names", label_visibility="collapsed")
     if st.button("اعتماد الأسماء الملصوقة") and pasted.strip():
         ss.names_df = pd.DataFrame({"الاسم": N.from_text(pasted)}, dtype="str")
